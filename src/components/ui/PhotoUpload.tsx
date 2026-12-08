@@ -1,8 +1,12 @@
 'use client';
 
 import React, { useRef, useState, useEffect } from 'react';
-import { Camera, RefreshCw, X, CheckCircle2, AlertCircle, Eye } from 'lucide-react';
+import { Camera, RefreshCw, X, CheckCircle2, AlertCircle, Eye, Download, Pencil } from 'lucide-react';
 import { compressImageClientSide } from '@/lib/utils/imageCompression';
+import {
+  DocumentPreviewThumbnail,
+  DocumentModalBody,
+} from '@/components/evaluation/DocumentPreviewThumbnail';
 
 export function isValidImageUrl(val: unknown): val is string {
   if (typeof val !== 'string') return false;
@@ -238,29 +242,40 @@ export function PhotoUpload({
           }`}
         >
           <div className="flex items-center space-x-3 overflow-hidden min-w-0">
-            <button
-              type="button"
-              onClick={() => setIsPreviewOpen(true)}
-              className="relative group shrink-0 rounded-lg overflow-hidden border border-slate-200 hover:ring-2 hover:ring-purple-400 focus:outline-hidden focus:ring-2 focus:ring-purple-500 cursor-pointer"
-              title="Click to enlarge preview"
-              aria-label={`Enlarge preview for ${label}`}
-            >
-              <img
-                src={value}
-                alt={label}
-                className="h-14 w-14 object-cover transition-transform group-hover:scale-105"
-              />
-              <span className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
-                <Eye className="h-4 w-4" />
-              </span>
-            </button>
+            {value.startsWith('/api/submissions/') ? (
+              <div className="w-16 shrink-0">
+                <DocumentPreviewThumbnail
+                  title={label}
+                  assetUrl={value}
+                  heightClass="h-14"
+                  onPreview={() => setIsPreviewOpen(true)}
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsPreviewOpen(true)}
+                className="relative group shrink-0 rounded-lg overflow-hidden border border-slate-200 hover:ring-2 hover:ring-purple-400 focus:outline-hidden focus:ring-2 focus:ring-purple-500 cursor-pointer"
+                title="Click to enlarge preview"
+                aria-label={`Enlarge preview for ${label}`}
+              >
+                <img
+                  src={value}
+                  alt={label}
+                  className="h-14 w-14 object-cover transition-transform group-hover:scale-105"
+                />
+                <span className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                  <Eye className="h-4 w-4" />
+                </span>
+              </button>
+            )}
             <div className="truncate min-w-0">
               <span className="text-xs font-bold text-slate-800 flex items-center truncate">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 mr-1 shrink-0" />
                 Document Attached
               </span>
               <span className="text-[10px] text-slate-500 block truncate">
-                Stored on device (up to {maxSizeMb}MB)
+                {value.startsWith('/api/submissions/') ? 'Stored in secure vault' : `Stored on device (up to ${maxSizeMb}MB)`}
               </span>
             </div>
           </div>
@@ -410,19 +425,13 @@ export function PhotoUpload({
               </button>
             </div>
 
-            <div className="flex-1 overflow-auto py-4 flex items-center justify-center bg-slate-50 rounded-xl my-3 border border-slate-100">
-              {value.startsWith('data:application/pdf') ? (
-                <div className="text-center p-6 space-y-2">
-                  <div className="text-slate-600 font-medium text-sm">PDF Document Attached</div>
-                  <a
-                    href={value}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center text-xs font-bold text-purple-700 underline"
-                  >
-                    Open PDF in new tab
-                  </a>
-                </div>
+            <div className="flex-1 overflow-auto py-4 flex items-center justify-center bg-slate-50 rounded-xl my-3 border border-slate-100 min-h-[200px]">
+              {value.startsWith('/api/submissions/') || value.startsWith('data:application/pdf') ? (
+                <DocumentModalBody
+                  title={label}
+                  url={value}
+                  inlineUrl={value.startsWith('data:') || value.startsWith('blob:') ? value : null}
+                />
               ) : (
                 <img
                   src={value}
@@ -433,22 +442,46 @@ export function PhotoUpload({
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-              <span className="text-slate-500 text-[11px]">Local device attachment</span>
+              <span className="text-slate-500 text-[11px]">
+                {value.startsWith('/api/submissions/') ? 'Protected vault attachment' : 'Local device attachment'}
+              </span>
               <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPreviewOpen(false);
-                    handleTriggerPicker();
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
-                >
-                  Replace File
-                </button>
+                {value.startsWith('/api/submissions/') ? (
+                  <a
+                    href={value.includes('?') ? `${value}&download=1` : `${value}?download=1`}
+                    download
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-700 hover:bg-slate-50 transition-colors min-h-[36px]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download</span>
+                  </a>
+                ) : (
+                  <a
+                    href={value}
+                    download={label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-700 hover:bg-slate-50 transition-colors min-h-[36px]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download</span>
+                  </a>
+                )}
+                {!disabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPreviewOpen(false);
+                      handleTriggerPicker();
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer min-h-[36px]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Replace File</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsPreviewOpen(false)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 font-bold text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 font-bold text-white hover:bg-slate-800 transition-colors cursor-pointer min-h-[36px]"
                 >
                   Done
                 </button>

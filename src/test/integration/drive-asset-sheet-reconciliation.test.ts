@@ -725,7 +725,9 @@ describe('PR 2: Drive Asset & Sheet Reconciliation Integration Suite', () => {
       const json = await res.json();
       expect(json.status).toBe('success');
       expect(json.assetStatus).toBe('UPLOADED');
-      expect(json.cellFormula).toMatch(/^=HYPERLINK/);
+      expect(json.cellFormula).toBeUndefined();
+      expect(json.gcsUri).toBeUndefined();
+      expect(json.assetUrl).toMatch(/^\/api\/submissions\/[^/]+\/asset\?docType=/);
     });
   });
 });

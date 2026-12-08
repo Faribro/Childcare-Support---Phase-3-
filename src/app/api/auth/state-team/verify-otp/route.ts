@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifyStateTeamOtp } from '@/lib/server/stateTeamAuthChallenge';
 import { validateMutationOrigin } from '@/lib/server/authorisation';
 import { setSessionCookie } from '@/lib/server/sessionService';
+import { resolveEnforcedStateFromRequest } from '@/lib/server/staffAccessGateService';
+import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
 
 export async function POST(req: NextRequest) {
   const originCheck = validateMutationOrigin(req);
@@ -17,6 +19,14 @@ export async function POST(req: NextRequest) {
     body = await req.json();
   } catch {
     return NextResponse.json({ status: 'error', error: 'Malformed JSON payload' }, { status: 400 });
+  }
+
+  const gateCheck = resolveEnforcedStateFromRequest(req, body?.expectedState);
+  if (!gateCheck.allowed) {
+    return NextResponse.json(
+      { status: 'error', code: gateCheck.code, error: gateCheck.error },
+      { status: gateCheck.statusCode }
+    );
   }
 
   const workEmail = body?.workEmail || body?.email;
@@ -36,6 +46,22 @@ export async function POST(req: NextRequest) {
       { status: 'error', error: result.error },
       { status: result.statusCode }
     );
+  }
+
+  if (gateCheck.enforcedState && result.registration) {
+    const recordState = canonicalizeStateName(
+      result.registration.assignedState || result.registration.requestedState
+    );
+    if (recordState && recordState !== gateCheck.enforcedState) {
+      return NextResponse.json(
+        {
+          status: 'error',
+          code: 'STATE_SCOPE_MISMATCH',
+          error: `Account state scope (${recordState}) does not match unlocked State Gate (${gateCheck.enforcedState}).`,
+        },
+        { status: 403 }
+      );
+    }
   }
 
   if (result.status === 'APPROVED' && result.sessionToken) {

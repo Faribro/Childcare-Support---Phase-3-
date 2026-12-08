@@ -12,17 +12,22 @@ import { PhotoUpload } from '@/components/ui/PhotoUpload';
 import { AnimatedAppetiteSelector } from '@/components/ui/AnimatedAppetiteSelector';
 import { LocationFetchButton } from '@/components/ui/LocationFetchButton';
 import { BilingualAddressBlock } from '@/components/forms/BilingualAddressBlock';
+import { CaregiverContactFields } from '@/components/forms/CaregiverContactFields';
+import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
 import { Fingerprint, Users } from 'lucide-react';
 import { ConsentAudioNotice } from '@/components/ui/ConsentAudioNotice';
 import { getAllQueueItems } from '@/lib/db/syncQueueRepository';
-import { enqueueCreate, enqueueUpdate } from '@/features/submission/submissionQueueRepository';
+import { enqueueCreate, enqueueUpdate, syncRemoteRevisionLocally } from '@/features/submission/submissionQueueRepository';
 import { processQueue } from '@/features/submission/submissionWorker';
 import { waitForSubmissionOutcome } from '@/features/submission/submissionEvents';
 import { isValidUuidV4, generateUuidV4, hasVerifiableConsent, normalizeCaregiverConsent } from '@/features/submission/submissionTypes';
 import { normalizeSubmissionPayload } from '@/features/submission/submissionMapper';
+import { broadcastRealtimeUpdate } from '@/hooks/useSmartRealtimeRefresh';
+import { invalidatePortalCache } from '@/lib/portal/portalWarmCache';
 import { getAllDrafts } from '@/lib/db/draftRepository';
 import { getCaregiverSignatureBlob, saveCaregiverSignatureBlob } from '@/lib/db/dexieDb';
 import { completeSubmissionSchema } from '@/lib/validations/submissionSchema';
+import { toDateInputString } from '@/lib/utils/dateInput';
 import { handleSchemaValidationFailure } from '@/lib/validations/submissionValidationGuard';
 import { CURRENT_CLASS_OPTIONS, OTHER_SPECIFY_CLASS, isCanonicalCurrentClass } from '@/lib/constants/educationClasses';
 import {
@@ -79,7 +84,9 @@ import {
   Pill,
   Microscope,
   Activity,
+  Landmark,
 } from 'lucide-react';
+import { BankDetailsEntryModal } from '@/components/sync/BankDetailsEntryModal';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 import {
   type SupportCategory,
@@ -115,6 +122,7 @@ export default function EditRecordPage() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [validationErrors, setValidationErrors] = useState<FormValidationError[]>([]);
+  const hadValidationErrorsRef = React.useRef(false);
   const [selectedCategories, setSelectedCategories] = useState<SupportCategory[]>([]);
 
   const errorsByField = useMemo(
@@ -158,9 +166,11 @@ export default function EditRecordPage() {
   const [conflictError, setConflictError] = useState<any>(null);
   const [currentVersion, setCurrentVersion] = useState<number>(1);
   const [confirmedRemoteSubmissionId, setConfirmedRemoteSubmissionId] = useState<string | undefined>(undefined);
-  // Server-evaluated capabilities model (canEdit, canDelete, reason)
-  const [capabilities, setCapabilities] = useState<{ canEdit: boolean; canDelete: boolean; reason?: string } | null>(null);
+  // Server-evaluated capabilities model (canEdit, canDelete, canEnterBankDetails, reason)
+  const [capabilities, setCapabilities] = useState<{ canEdit: boolean; canDelete: boolean; canEnterBankDetails?: boolean; reason?: string } | null>(null);
   const [isLoadingCapabilities, setIsLoadingCapabilities] = useState<boolean>(true);
+  const [isBankModalOpen, setIsBankModalOpen] = useState<boolean>(false);
+  const [bankSavedBanner, setBankSavedBanner] = useState<string | null>(null);
   // Captures the form values exactly as loaded from DB — used to diff edits before enqueueUpdate.
   const [originalSnapshot, setOriginalSnapshot] = useState<Record<string, any> | null>(null);
   // Preserves the original consent snapshot separately from editable fields
@@ -187,8 +197,9 @@ export default function EditRecordPage() {
         throw new Error(msg);
       }
 
-      // Compute SHA-256 hash of the current cell state
-      const cellHash = await computeDocumentCellHash(currentVal || '');
+      // Compute SHA-256 hash only when replacing an actual Sheet cell formula
+      const isFormulaRef = typeof currentVal === 'string' && currentVal.trim().startsWith('=');
+      const cellHash = isFormulaRef ? await computeDocumentCellHash(currentVal) : undefined;
 
       try {
         const res = await fetch(`/api/submissions/${encodeURIComponent(targetId)}/asset`, {
@@ -200,7 +211,7 @@ export default function EditRecordPage() {
             docType,
             fileData: newDataUrl,
             expectedRevision: currentVersion,
-            expectedCurrentCellStateHash: cellHash,
+            ...(cellHash ? { expectedCurrentCellStateHash: cellHash } : {}),
           }),
         });
 
@@ -244,11 +255,19 @@ export default function EditRecordPage() {
             ...prev,
             version: newRev,
             revision: newRev,
-            ...(fieldKey ? { [fieldKey]: data.cellFormula || newDataUrl } : {}),
+            ...(fieldKey ? { [fieldKey]: data.assetUrl || newDataUrl } : {}),
           };
         });
 
         setDocReplaceSuccess(`Document replaced successfully and committed to revision ${newRev}.`);
+        await syncRemoteRevisionLocally(
+          [submissionId, targetId, fullOriginalRecord?.uuid, fullOriginalRecord?.clientSubmissionId, fullOriginalRecord?.uniqueId],
+          isValidUuidV4(targetId) ? targetId : confirmedRemoteSubmissionId,
+          newRev,
+          fieldKey ? { [fieldKey]: data.assetUrl || newDataUrl } : undefined
+        );
+        invalidatePortalCache('all');
+        broadcastRealtimeUpdate('child_nutrition:record_synced');
         return { success: true, newRevision: newRev };
       } catch (err: any) {
         if (!err.message?.includes('Document Replacement') && !err.message?.includes('Permission Denied') && !err.message?.includes('Conflict')) {
@@ -267,6 +286,33 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
   const [currentLanguage, setCurrentLanguage] = useState<string>('en');
   const [existingSignatureUrl, setExistingSignatureUrl] = useState<string>('');
   const [fallbackSigUuid, setFallbackSigUuid] = useState<string>('');
+  const [lockedState, setLockedState] = useState<string>('');
+
+  useEffect(() => {
+    if (user?.isVerified) {
+      if (user.role !== 'FIELD_USER') {
+        setLockedState('');
+        return;
+      }
+      const nonWildcardStates = (user.allowedStates || []).filter((s) => s && s !== '*');
+      if (nonWildcardStates.length === 1) {
+        setLockedState(canonicalizeStateName(nonWildcardStates[0]) || nonWildcardStates[0]);
+        return;
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedProfile = localStorage.getItem('field_user_profile');
+        if (cachedProfile) {
+          const p = JSON.parse(cachedProfile);
+          const isFieldRole = !p?.role || p.role === 'FIELD_USER' || p.role === 'CASEWORKER';
+          if (p?.assignedState && isFieldRole) {
+            setLockedState(canonicalizeStateName(p.assignedState) || p.assignedState);
+          }
+        }
+      } catch (_) {}
+    }
+  }, [user]);
 
   // Form State covering all 73 Linelist & Google Sheet fields
   const [formData, setFormData] = useState({
@@ -377,14 +423,19 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
     approvedAllianceIndia: 'Approved' as ApprovedAllianceStatus,
     allInfoCorrect: true,
     organizationName: 'India HIV/AIDS Alliance',
-    formSubmittedBy: 'Caseworker',
+    formSubmittedBy: 'Field Worker',
     organizationEmail: 'fieldworker@allianceindia.org',
   });
 
-  // Clear global form error when all validation errors have resolved
+  // Clear global validation error banner only when resolving from > 0 field errors back to 0
   useEffect(() => {
-    if (validationErrors.length === 0 && formError) {
+    if (validationErrors.length > 0) {
+      hadValidationErrorsRef.current = true;
+      return;
+    }
+    if (hadValidationErrorsRef.current && formError) {
       setFormError(null);
+      hadValidationErrorsRef.current = false;
     }
   }, [validationErrors.length, formError]);
 
@@ -395,12 +446,15 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
       let localRecord: any = null;
       let queueItem: any = null;
 
-      // 1. Check local Dexie sync queue
+      // 1. Check local Dexie sync queue (prefer newest item so prior CREATE never shadows UPDATEs)
       try {
         const queue = await getAllQueueItems();
-        const queued = queue.find(
+        const sortedQueue = [...queue].sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+        const queued = sortedQueue.find(
           (q) =>
             q.submissionUuid === submissionId ||
+            q.remoteSubmissionId === submissionId ||
+            q.payload?.remoteSubmissionId === submissionId ||
             q.payload?.uuid === submissionId ||
             q.payload?.clientSubmissionId === submissionId ||
             q.payload?.demographics?.artNumber === submissionId ||
@@ -417,34 +471,48 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
         }
       } catch (_) {}
 
-      // 2. Check local Dexie drafts
-      if (!localRecord) {
-        try {
-          const drafts = await getAllDrafts();
-          const draft = drafts.find(
-            (d) =>
-              d.uuid === submissionId ||
-              d.clientSubmissionId === submissionId ||
-              d.demographics?.artNumber === submissionId ||
-              (d as any).artNumber === submissionId ||
-              d.legacyBusinessReference === submissionId ||
-              d.uniqueId === submissionId ||
-              String(d.id) === submissionId
-          );
-          if (draft) localRecord = draft;
-        } catch (_) {}
-      }
+      // 2. Check local Dexie drafts even if syncQueue matched (markSubmitted stores remoteSubmissionId on drafts!)
+      let matchedDraft: any = null;
+      try {
+        const drafts = await getAllDrafts();
+        matchedDraft = drafts.find(
+          (d) =>
+            d.uuid === submissionId ||
+            d.remoteSubmissionId === submissionId ||
+            d.clientSubmissionId === submissionId ||
+            d.demographics?.artNumber === submissionId ||
+            (d as any).artNumber === submissionId ||
+            d.legacyBusinessReference === submissionId ||
+            d.uniqueId === submissionId ||
+            String(d.id) === submissionId ||
+            (localRecord?.uuid && d.uuid === localRecord.uuid)
+        ) || null;
+        if (!localRecord && matchedDraft) {
+          localRecord = matchedDraft;
+        }
+      } catch (_) {}
 
       // 3. Remote check:
-      // ZERO remote GET if localRecord exists and does not have a confirmed server-assigned UUIDv4 remoteSubmissionId.
+      // ZERO remote GET for genuinely unsynced local-only records without a confirmed UUIDv4 remoteSubmissionId.
+      // When an item IS marked synced (even if legacy syncQueue item lacked remoteSubmissionId), fetch authoritative server state.
       let remoteRecord: any = null;
-      const candidateRemoteId = queueItem?.remoteSubmissionId || localRecord?.remoteSubmissionId;
+      const candidateRemoteId =
+        queueItem?.remoteSubmissionId ||
+        localRecord?.remoteSubmissionId ||
+        matchedDraft?.remoteSubmissionId;
       const hasConfirmedRemoteId = isValidUuidV4(candidateRemoteId);
+      const isLocallyMarkedSynced =
+        queueItem?.status === 'synced' ||
+        queueItem?.status === 'SYNCED' ||
+        Boolean(queueItem?.acknowledged) ||
+        matchedDraft?.syncStatus === 'synced';
 
       if (hasConfirmedRemoteId) {
         // Confirmed server remote ID exists — fetch latest state using confirmed remote ID (never ART ID)
         try {
-          const res = await fetch(`/api/submissions/${encodeURIComponent(candidateRemoteId)}`);
+          const res = await fetch(`/api/submissions/${encodeURIComponent(candidateRemoteId)}`, {
+            cache: 'no-store',
+          });
           if (res.ok) {
             const body = await res.json();
             if (body.data) remoteRecord = body.data;
@@ -458,23 +526,35 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
             });
           }
         } catch (_) {}
-      } else if (!localRecord && submissionId && typeof submissionId === 'string' && submissionId.trim().length > 0) {
-        // No local record found at all: attempt remote fetch by submissionId / reference ID
-        try {
-          const res = await fetch(`/api/submissions/${encodeURIComponent(submissionId.trim())}`);
-          if (res.ok) {
-            const body = await res.json();
-            if (body.data) remoteRecord = body.data;
-            if (body.capabilities) setCapabilities(body.capabilities);
-          } else if (res.status === 401 || res.status === 403) {
-            const errBody = await res.json().catch(() => ({}));
-            setCapabilities({
-              canEdit: false,
-              canDelete: false,
-              reason: errBody.message || 'You do not have authorization to edit this assessment.',
+      } else if (isLocallyMarkedSynced || !localRecord) {
+        const lookupId = isLocallyMarkedSynced
+          ? (isValidUuidV4(localRecord?.uuid)
+              ? localRecord.uuid
+              : isValidUuidV4(localRecord?.clientSubmissionId)
+              ? localRecord.clientSubmissionId
+              : isValidUuidV4(queueItem?.submissionUuid)
+              ? queueItem.submissionUuid
+              : String(submissionId || '').trim())
+          : String(submissionId || '').trim();
+        if (lookupId) {
+          try {
+            const res = await fetch(`/api/submissions/${encodeURIComponent(lookupId)}`, {
+              cache: 'no-store',
             });
-          }
-        } catch (_) {}
+            if (res.ok) {
+              const body = await res.json();
+              if (body.data) remoteRecord = body.data;
+              if (body.capabilities) setCapabilities(body.capabilities);
+            } else if (res.status === 401 || res.status === 403) {
+              const errBody = await res.json().catch(() => ({}));
+              setCapabilities({
+                canEdit: false,
+                canDelete: false,
+                reason: errBody.message || 'You do not have authorization to edit this assessment.',
+              });
+            }
+          } catch (_) {}
+        }
       }
 
       // If localRecord was not found by submissionId, but remoteRecord was loaded, lookup local Dexie by remote identifiers
@@ -518,30 +598,43 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
         }
       }
 
-      // Merge records so local high-res Base64 images and drafts are never erased
+      // Authoritative merge:
+      // When remoteRecord exists and there is no un-synced pending local queue item or draft,
+      // server state is 100% authoritative so stale local copies never mask missing/deleted server docs.
+      const hasUnsyncedLocalEdits = Boolean(
+        (queueItem && queueItem.status !== 'synced' && queueItem.status !== 'SYNCED') ||
+          (!queueItem &&
+            matchedDraft &&
+            (matchedDraft.syncStatus === 'draft' ||
+              matchedDraft.syncStatus === 'pending' ||
+              matchedDraft.syncStatus === 'failed'))
+      );
+      const preferServer = Boolean(remoteRecord && !hasUnsyncedLocalEdits);
+      const mergeBase = preferServer ? remoteRecord : localRecord;
+      const secondaryBase = preferServer ? null : remoteRecord;
       const foundRecord: any = (remoteRecord || localRecord)
         ? {
-            ...(remoteRecord || {}),
-            ...(localRecord || {}),
+            ...(secondaryBase || {}),
+            ...(mergeBase || {}),
             bankingAndKyc: {
-              ...(remoteRecord?.bankingAndKyc || remoteRecord?.bankDetails || {}),
-              ...(localRecord?.bankingAndKyc || localRecord?.bankDetails || {}),
+              ...(secondaryBase?.bankingAndKyc || secondaryBase?.bankDetails || {}),
+              ...(mergeBase?.bankingAndKyc || mergeBase?.bankDetails || {}),
             },
             educationExpenses: {
-              ...(remoteRecord?.educationExpenses || {}),
-              ...(localRecord?.educationExpenses || {}),
+              ...(secondaryBase?.educationExpenses || {}),
+              ...(mergeBase?.educationExpenses || {}),
             },
             demographics: {
-              ...(remoteRecord?.demographics || {}),
-              ...(localRecord?.demographics || {}),
+              ...(secondaryBase?.demographics || {}),
+              ...(mergeBase?.demographics || {}),
             },
             consent: {
-              ...(remoteRecord?.consent || remoteRecord?.caregiverConsent || {}),
-              ...(localRecord?.consent || localRecord?.caregiverConsent || {}),
+              ...(secondaryBase?.consent || secondaryBase?.caregiverConsent || {}),
+              ...(mergeBase?.consent || mergeBase?.caregiverConsent || {}),
             },
             caregiverConsent: {
-              ...(remoteRecord?.caregiverConsent || {}),
-              ...(localRecord?.caregiverConsent || {}),
+              ...(secondaryBase?.caregiverConsent || {}),
+              ...(mergeBase?.caregiverConsent || {}),
             },
           }
         : null;
@@ -585,7 +678,16 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           setSelectedCategories(restoredCategories);
         }
 
-        const rev = Number(
+        const serverRev = remoteRecord
+          ? Number(
+              remoteRecord.version ||
+              remoteRecord.revision ||
+              remoteRecord['2\\nRevision Number'] ||
+              remoteRecord['2\nRevision Number'] ||
+              1
+            )
+          : 0;
+        const rev = serverRev || Number(
           foundRecord.version ||
           foundRecord.revision ||
           foundRecord['2\\nRevision Number'] ||
@@ -595,11 +697,14 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
         setCurrentVersion(rev);
 
         // Persist the confirmed remoteSubmissionId for use in enqueue decisions
-        const loadedRemoteId =
-          foundRecord.remoteSubmissionId ||
+        const resolvedRemoteCandidate =
           remoteRecord?.remoteSubmissionId ||
+          remoteRecord?.id ||
+          foundRecord.remoteSubmissionId ||
+          matchedDraft?.remoteSubmissionId ||
           localRecord?.remoteSubmissionId ||
-          null;
+          (isValidUuidV4(foundRecord.id) ? foundRecord.id : null);
+        const loadedRemoteId = isValidUuidV4(resolvedRemoteCandidate) ? resolvedRemoteCandidate : null;
         setConfirmedRemoteSubmissionId(loadedRemoteId || undefined);
 
 
@@ -611,26 +716,39 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           '';
         setAmendmentReason(reason);
 
-        const cleanPhotoVal = (val: any): string => {
+        const targetSafeId =
+          loadedRemoteId ||
+          foundRecord.remoteSubmissionId ||
+          foundRecord.remote_submission_id ||
+          foundRecord.id ||
+          submissionId;
+
+        const cleanPhotoVal = (val: any, docTypeParam?: string): string => {
           if (!val || typeof val !== 'string') return '';
           const trimmed = val.trim();
           if (trimmed === 'DATA_URL_STORED_PENDING_AUTH' || trimmed.toLowerCase() === 'data_url_stored_pending_auth') return '';
+          if (/^(gcs|gs|asset|storage|s3|urn:asset):/i.test(trimmed)) {
+            return docTypeParam && targetSafeId
+              ? `/api/submissions/${encodeURIComponent(targetSafeId)}/asset?docType=${encodeURIComponent(docTypeParam)}`
+              : '';
+          }
           return trimmed;
         };
 
-        // Comprehensive document photo extraction across all potential storage keys
+        // Comprehensive document photo extraction: never fall back to stale localRecord
+        // when authoritative server state was loaded without unsynced local edits.
         const passbookPhoto = cleanPhotoVal(
           b.passbookPhotoUrl ||
           b.passbook_photo_url ||
           foundRecord.passbookPhotoUrl ||
           foundRecord.passbook_photo_url ||
-          localRecord?.bankingAndKyc?.passbookPhotoUrl ||
-          localRecord?.passbookPhotoUrl ||
+          (!preferServer ? localRecord?.bankingAndKyc?.passbookPhotoUrl || localRecord?.passbookPhotoUrl : '') ||
           remoteRecord?.bankingAndKyc?.passbookPhotoUrl ||
           remoteRecord?.passbookPhotoUrl ||
           remoteRecord?.passbook_photo_url ||
           foundRecord['25\nPassbook Front Page Link'] ||
-          ''
+          '',
+          'passbookPhoto'
         );
 
         const aadhaarPhoto = cleanPhotoVal(
@@ -638,13 +756,13 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           b.aadhaar_card_photo_url ||
           foundRecord.aadhaarCardPhotoUrl ||
           foundRecord.aadhaar_card_photo_url ||
-          localRecord?.bankingAndKyc?.aadhaarCardPhotoUrl ||
-          localRecord?.aadhaarCardPhotoUrl ||
+          (!preferServer ? localRecord?.bankingAndKyc?.aadhaarCardPhotoUrl || localRecord?.aadhaarCardPhotoUrl : '') ||
           remoteRecord?.bankingAndKyc?.aadhaarCardPhotoUrl ||
           remoteRecord?.aadhaarCardPhotoUrl ||
           remoteRecord?.aadhaar_card_photo_url ||
           foundRecord['26\nAadhaar Card Link'] ||
-          ''
+          '',
+          'aadhaarCardPhoto'
         );
 
         const childPhoto = cleanPhotoVal(
@@ -652,13 +770,13 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           b.child_photo_url ||
           foundRecord.childPhotoUrl ||
           foundRecord.child_photo_url ||
-          localRecord?.bankingAndKyc?.childPhotoUrl ||
-          localRecord?.childPhotoUrl ||
+          (!preferServer ? localRecord?.bankingAndKyc?.childPhotoUrl || localRecord?.childPhotoUrl : '') ||
           remoteRecord?.bankingAndKyc?.childPhotoUrl ||
           remoteRecord?.childPhotoUrl ||
           remoteRecord?.child_photo_url ||
           foundRecord['27\nPassport Size Photo Link'] ||
-          ''
+          '',
+          'childPhoto'
         );
 
         const feeReceiptPhoto = cleanPhotoVal(
@@ -666,13 +784,13 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           exp.fee_receipt_photo_url ||
           foundRecord.feeReceiptPhotoUrl ||
           foundRecord.fee_receipt_photo_url ||
-          localRecord?.educationExpenses?.feeReceiptPhotoUrl ||
-          localRecord?.feeReceiptPhotoUrl ||
+          (!preferServer ? localRecord?.educationExpenses?.feeReceiptPhotoUrl || localRecord?.feeReceiptPhotoUrl : '') ||
           remoteRecord?.educationExpenses?.feeReceiptPhotoUrl ||
           remoteRecord?.feeReceiptPhotoUrl ||
           remoteRecord?.fee_receipt_photo_url ||
           foundRecord['64\nSchool Fee Receipt Link'] ||
-          ''
+          '',
+          'feeReceiptPhoto'
         );
 
         const marksheetPhoto = cleanPhotoVal(
@@ -680,13 +798,13 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           exp.marksheet_photo_url ||
           foundRecord.marksheetPhotoUrl ||
           foundRecord.marksheet_photo_url ||
-          localRecord?.educationExpenses?.marksheetPhotoUrl ||
-          localRecord?.marksheetPhotoUrl ||
+          (!preferServer ? localRecord?.educationExpenses?.marksheetPhotoUrl || localRecord?.marksheetPhotoUrl : '') ||
           remoteRecord?.educationExpenses?.marksheetPhotoUrl ||
           remoteRecord?.marksheetPhotoUrl ||
           remoteRecord?.marksheet_photo_url ||
           foundRecord['65\nMarksheet Photo Link'] ||
-          ''
+          '',
+          'marksheetPhoto'
         );
 
         const sigDataUrl = cleanPhotoVal(
@@ -695,14 +813,14 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           c.signature_data_url ||
           foundRecord.signatureDataUrl ||
           foundRecord.signature_data_url ||
-          localRecord?.caregiverConsent?.signatureDataUrl ||
-          localRecord?.consent?.signatureDataUrl ||
+          (!preferServer ? localRecord?.caregiverConsent?.signatureDataUrl || localRecord?.consent?.signatureDataUrl : '') ||
           remoteRecord?.caregiverConsent?.signatureDataUrl ||
           remoteRecord?.consent?.signatureDataUrl ||
           remoteRecord?.signatureDataUrl ||
           remoteRecord?.signature_data_url ||
           foundRecord['72\nSignature Link'] ||
-          ''
+          '',
+          'caregiverSignature'
         );
 
         if (sigDataUrl) {
@@ -761,36 +879,17 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           return fallback;
         };
 
-        const toDateInputString = (val: any): string => {
-          if (!val) return '';
-          if (typeof val === 'string') {
-            const trimmed = val.trim();
-            if (trimmed.includes('T')) return trimmed.split('T')[0];
-            if (trimmed.includes(' ')) return trimmed.split(' ')[0];
-            if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-            const parsed = new Date(trimmed);
-            if (!isNaN(parsed.getTime())) {
-              return parsed.toISOString().split('T')[0];
-            }
-            return trimmed;
-          }
-          if (val instanceof Date && !isNaN(val.getTime())) {
-            return val.toISOString().split('T')[0];
-          }
-          return '';
-        };
-
         const loadedFormData = {
           artNumber: d.artNumber || foundRecord['1\nUnique ID'] || foundRecord.uniqueId || submissionId,
           koboId: foundRecord.koboId || d.artNumber || '',
-          dateOfFilling: toDateInputString(d.dateOfFilling || foundRecord['7\nVisit Date']) || new Date().toISOString().split('T')[0],
-          childName: d.childName || foundRecord['9\nChild Name'] || foundRecord.child_name || '',
-          dob: toDateInputString(d.dob || foundRecord['10\nDate of Birth'] || ''),
-          gender: (d.gender || foundRecord['12\nGender'] || 'Male') as Gender,
-          orphanStatus: (d.orphanStatus || foundRecord['13\nOrphan Status'] || 'Both parents alive') as OrphanStatus,
-          caregiverName: d.caregiverName || foundRecord['14\nCaregiver Full Name'] || foundRecord.caregiver_name || '',
-          caregiverRelationship: (d.caregiverRelationship || foundRecord['15\nCaregiver Relation'] || foundRecord.caregiver_relationship || '') as CaregiverRelationship | '',
-          contactNumber: d.contactNumber || d.caregiverPhone || foundRecord['16\nCaregiver Contact'] || foundRecord.caregiver_phone || '',
+          dateOfFilling: toDateInputString(d.dateOfFilling || foundRecord.dateOfFilling || foundRecord['7\nVisit Date']) || new Date().toISOString().split('T')[0],
+          childName: d.childName || foundRecord.childName || foundRecord.child_name || foundRecord['9\nChild Name'] || '',
+          dob: toDateInputString(d.dob || foundRecord.dob || foundRecord['10\nDate of Birth'] || ''),
+          gender: (d.gender || foundRecord.gender || foundRecord['12\nGender'] || 'Male') as Gender,
+          orphanStatus: (d.orphanStatus || foundRecord.orphanStatus || foundRecord['13\nOrphan Status'] || 'Both parents alive') as OrphanStatus,
+          caregiverName: d.caregiverName || c.caregiverName || cc.caregiverName || foundRecord.caregiverName || foundRecord.caregiver_name || foundRecord['14\nCaregiver Full Name'] || '',
+          caregiverRelationship: (d.caregiverRelationship || c.caregiverRelationship || cc.caregiverRelationship || foundRecord.caregiverRelationship || foundRecord.caregiver_relationship || foundRecord['15\nCaregiver Relation'] || '') as CaregiverRelationship | '',
+          contactNumber: d.contactNumber || d.caregiverPhone || foundRecord.caregiverPhone || foundRecord['16\nCaregiver Contact'] || foundRecord.caregiver_phone || '',
           noPhoneAvailable: Boolean(d.noPhoneAvailable),
           alternateContactNumber: d.alternateContactNumber || '',
           residenceType: d.residenceType || '',
@@ -880,7 +979,7 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           approvedAllianceIndia: (foundRecord.approvedAllianceIndia || fr.approvedAllianceIndia || foundRecord['67\nApproved Alliance India'] || 'Approved') as ApprovedAllianceStatus,
           allInfoCorrect: true,
           organizationName: fr.organizationName || foundRecord['69\nOrganization Name'] || 'India HIV/AIDS Alliance',
-          formSubmittedBy: fr.formSubmittedBy || foundRecord.interviewerName || foundRecord['70\nForm Submitted By'] || 'Caseworker',
+          formSubmittedBy: fr.formSubmittedBy || foundRecord.interviewerName || foundRecord['70\nForm Submitted By'] || 'Field Worker',
           organizationEmail: fr.organizationEmail || foundRecord['71\nOrganization Email'] || 'fieldworker@allianceindia.org',
         };
 
@@ -987,10 +1086,15 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
             return {
               canEdit: false,
               canDelete: false,
-              reason: 'This assessment has been approved by Administration and is locked against field-worker edits. Contact your State Team coordinator for revision requests.',
+              canEnterBankDetails: true,
+              reason: 'This assessment has been approved by Administration and survey fields are locked. You can still submit post-approval bank details and upload passbook proof below.',
             };
           }
-          return { canEdit: true, canDelete: false };
+          return {
+            canEdit: true,
+            canDelete: false,
+            canEnterBankDetails: true,
+          };
         });
 
         // If loaded from a failed queue item with validation issues, highlight them immediately
@@ -1148,48 +1252,79 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
 
   const handleSaveRevision = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.childName.trim()) {
-      setFormError('Child name is required.');
-      return;
+    const missingErrors: FormValidationError[] = [];
+
+    if (!formData.caregiverName || formData.caregiverName.trim().length < 2) {
+      missingErrors.push({
+        path: ['demographics', 'caregiverName'],
+        fieldKey: 'caregiverName',
+        elementId: 'caregiver-name',
+        message: "Caregiver's full name is required (at least 2 characters).",
+        sectionKey: 'consent',
+        label: "Caregiver's Full Name",
+      });
     }
-    if (!formData.caregiverName.trim()) {
-      setFormError('Caregiver name is required.');
-      return;
+
+    if (!formData.childName || !formData.childName.trim()) {
+      missingErrors.push({
+        path: ['demographics', 'childName'],
+        fieldKey: 'demographics.childName',
+        elementId: 'demographics-childName',
+        message: "Child's full name is required.",
+        sectionKey: 'demographics',
+        label: "Child's Full Name",
+      });
+    }
+
+    if (!formData.dob || !formData.dob.trim() || !toDateInputString(formData.dob)) {
+      missingErrors.push({
+        path: ['demographics', 'dob'],
+        fieldKey: 'demographics.dob',
+        elementId: 'demographics-dob',
+        message: 'Valid date of birth is required.',
+        sectionKey: 'demographics',
+        label: 'Date of Birth',
+      });
+    }
+
+    if (
+      formData.currentClass === OTHER_SPECIFY_CLASS &&
+      (!formData.currentClassSpecify || formData.currentClassSpecify.trim().length === 0)
+    ) {
+      missingErrors.push({
+        path: ['educationStatus', 'currentClassSpecify'],
+        fieldKey: 'educationStatus.currentClassSpecify',
+        elementId: 'education-currentClassSpecify',
+        message: 'Please specify current class/course.',
+        sectionKey: 'education',
+        label: 'Current Class Specification',
+      });
     }
 
     const trimmedInterviewer = (formData.formSubmittedBy || '').trim();
     if (trimmedInterviewer.length < 2) {
-      setFormError('Please enter your name using at least 2 characters.');
-      const el = document.getElementById('formSubmittedBy') || document.getElementById('q-rev-interviewer') || document.querySelector('[name="formSubmittedBy"]');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        (el as HTMLElement).focus?.();
-      }
-      return;
+      missingErrors.push({
+        path: ['finalReview', 'formSubmittedBy'],
+        fieldKey: 'finalReview.formSubmittedBy',
+        elementId: 'review-formSubmittedBy',
+        message: 'Please enter the field worker name using at least 2 characters.',
+        sectionKey: 'review',
+        label: 'Field Worker Name',
+      });
     }
 
-    if (formData.currentClass === OTHER_SPECIFY_CLASS && (!formData.currentClassSpecify || formData.currentClassSpecify.trim().length === 0)) {
-      const msg = 'Please specify current class/course.';
-      setFormError(msg);
-      setValidationErrors((prev) =>
-        normalizeValidationErrors({
-          customErrors: [
-            ...prev.filter((e) => e.elementId !== 'education-currentClassSpecify'),
-            {
-              path: ['educationStatus', 'currentClassSpecify'],
-              fieldKey: 'educationStatus.currentClassSpecify',
-              elementId: 'education-currentClassSpecify',
-              message: msg,
-              sectionKey: 'education',
-              label: 'Please specify current class/course',
-            },
-          ],
-        })
+    if (missingErrors.length > 0) {
+      const normalized = normalizeValidationErrors({ customErrors: missingErrors });
+      hadValidationErrorsRef.current = true;
+      setValidationErrors(normalized);
+      const fieldNames = normalized.map((err) => err.label || err.fieldKey).join(', ');
+      setFormError(
+        normalized.length === 1
+          ? `Cannot save survey revision: ${normalized[0].message}`
+          : `Cannot save survey revision — please complete required fields: ${fieldNames}.`
       );
-      const el = document.getElementById('education-currentClassSpecify');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        (el as HTMLElement).focus?.();
+      if (normalized[0]) {
+        navigateToValidationError(normalized[0]);
       }
       return;
     }
@@ -1324,9 +1459,9 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
             bankAccountNumber: formData.bankAccountNumber,
             bankIfscCode: formData.bankIfscCode,
             bankLinkedMobileNumber: formData.bankLinkedMobileNumber,
-            passbookPhotoUrl: formData.passbookPhotoUrl || baseRecord.bankingAndKyc?.passbookPhotoUrl,
-            aadhaarCardPhotoUrl: formData.aadhaarCardPhotoUrl || baseRecord.bankingAndKyc?.aadhaarCardPhotoUrl,
-            childPhotoUrl: formData.childPhotoUrl || baseRecord.bankingAndKyc?.childPhotoUrl,
+            passbookPhotoUrl: formData.passbookPhotoUrl !== undefined ? formData.passbookPhotoUrl : baseRecord.bankingAndKyc?.passbookPhotoUrl,
+            aadhaarCardPhotoUrl: formData.aadhaarCardPhotoUrl !== undefined ? formData.aadhaarCardPhotoUrl : baseRecord.bankingAndKyc?.aadhaarCardPhotoUrl,
+            childPhotoUrl: formData.childPhotoUrl !== undefined ? formData.childPhotoUrl : baseRecord.bankingAndKyc?.childPhotoUrl,
           },
           householdFinancial: {
             ...(baseRecord.householdFinancial || {}),
@@ -1383,8 +1518,8 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
             transport: Number(formData.transport) || 0,
             otherExpenses: Number(formData.otherExpenses) || 0,
             totalAnnualCost: totalAnnualEducationCost,
-            feeReceiptPhotoUrl: formData.feeReceiptPhotoUrl || baseRecord.educationExpenses?.feeReceiptPhotoUrl,
-            marksheetPhotoUrl: formData.marksheetPhotoUrl || baseRecord.educationExpenses?.marksheetPhotoUrl,
+            feeReceiptPhotoUrl: formData.feeReceiptPhotoUrl !== undefined ? formData.feeReceiptPhotoUrl : baseRecord.educationExpenses?.feeReceiptPhotoUrl,
+            marksheetPhotoUrl: formData.marksheetPhotoUrl !== undefined ? formData.marksheetPhotoUrl : baseRecord.educationExpenses?.marksheetPhotoUrl,
             remarks: formData.remarks,
           },
           educationSupportRequired: {
@@ -1506,12 +1641,15 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
         // INVARIANT: Only enqueue UPDATE if the record has a confirmed server remoteSubmissionId.
         // If no remoteSubmissionId is present, this record was never acknowledged by the server
         // and must use POST (CREATE), never PATCH (UPDATE).
-        confirmedRemoteId = (queuePayload as any).remoteSubmissionId;
+        confirmedRemoteId =
+          confirmedRemoteSubmissionId ||
+          (queuePayload as any).remoteSubmissionId ||
+          (isValidUuidV4(baseRecord.id) ? baseRecord.id : undefined);
         const confirmedVersion = currentVersion;
 
         if (confirmedRemoteId && confirmedVersion >= 1) {
           // ── BLOCKER 1 FIX: Build explicit changes object by diffing editable fields ──
-          // The allowed editable fields are those a caseworker may legitimately change
+          // The allowed editable fields are those a field worker may legitimately change
           // during a clinical follow-up visit. Identity fields (artNumber, uuid,
           // remoteSubmissionId) are NEVER part of changes.
           const EDITABLE_FIELDS: Array<keyof typeof formData> = [
@@ -1548,12 +1686,12 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           const changes: Record<string, { previous: any; current: any }> = {};
           const prev = originalSnapshot || {};
           for (const field of EDITABLE_FIELDS) {
-            const prevVal = prev[field as string];
-            const currVal = (formData as any)[field];
+            const prevVal = prev[field as string] ?? '';
+            const currVal = (formData as any)[field] ?? '';
             // Use loose comparison for numeric types loaded from DB that may differ in type
             // eslint-disable-next-line eqeqeq
             if (String(prevVal) != String(currVal)) {
-              changes[field] = { previous: prevVal, current: currVal };
+              changes[field] = { previous: prev[field as string], current: currVal };
             }
           }
 
@@ -1624,7 +1762,12 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
       // ── DURABLE LOCAL PERSISTENCE & TRUTHFUL QUEUE STATUS ──
       // Record revision is saved safely to IndexedDB.
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        processQueue('form_update').catch(() => {/* background errors handled by worker */});
+        await Promise.race([
+          processQueue('form_update').catch(() => {/* background errors handled by worker */}),
+          new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+        ]);
+        invalidatePortalCache('all');
+        broadcastRealtimeUpdate('child_nutrition:record_synced');
         router.push(`/assessment/sync?status=local_saved&ref=${encodeURIComponent(refId)}`);
       } else {
         router.push(`/assessment/sync?status=offline&ref=${encodeURIComponent(refId)}`);
@@ -1665,7 +1808,24 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                 {capabilities.reason || 'You do not have authorization to edit this record.'}
               </p>
             </div>
+            {bankSavedBanner && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 max-w-md mx-auto">
+                {bankSavedBanner}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
+              {capabilities.canEnterBankDetails && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setIsBankModalOpen(true)}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs cursor-pointer"
+                >
+                  <Landmark className="w-3.5 h-3.5 mr-1.5" />
+                  <span>Enter / Update Bank Details &amp; Passbook</span>
+                </Button>
+              )}
               <Link href={`/assessment/record/${encodeURIComponent(submissionId)}`}>
                 <Button variant="primary" size="sm" className="bg-teal-700 hover:bg-teal-800 text-xs">
                   View Record Details
@@ -1679,6 +1839,24 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
             </div>
           </div>
         </div>
+        {isBankModalOpen && (
+          <BankDetailsEntryModal
+            isOpen={true}
+            submission={{
+              id: submissionId,
+              submissionId: confirmedRemoteSubmissionId || fullOriginalRecord?.remoteSubmissionId || submissionId,
+              childName: fullOriginalRecord?.childName || fullOriginalRecord?.demographics?.childName || 'Beneficiary',
+              revisionNumber: currentVersion || 1,
+              rawRecord: fullOriginalRecord,
+            }}
+            onClose={() => setIsBankModalOpen(false)}
+            onSuccess={() => {
+              setIsBankModalOpen(false);
+              setCurrentVersion((v) => v + 1);
+              setBankSavedBanner('Bank details and passbook document updated on server.');
+            }}
+          />
+        )}
       </AppShell>
     );
   }
@@ -1783,9 +1961,30 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
         </div>
 
         {formError && (
-          <div className="p-4 rounded-xl bg-rose-50 border border-rose-300 text-xs font-semibold text-rose-900 flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{formError}</span>
+          <div
+            role="alert"
+            aria-live="assertive"
+            data-testid="edit-form-error-top"
+            className="p-4 rounded-xl bg-rose-50 border border-rose-300 text-xs font-semibold text-rose-900 space-y-2"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
+              <span>{formError}</span>
+            </div>
+            {validationErrors.length > 0 && (
+              <div className="flex flex-wrap gap-2 pl-6">
+                {validationErrors.map((err) => (
+                  <button
+                    key={err.elementId}
+                    type="button"
+                    onClick={() => navigateToValidationError(err)}
+                    className="underline text-rose-800 hover:text-rose-950 font-bold text-left cursor-pointer"
+                  >
+                    Go to {err.label || err.fieldKey}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1947,17 +2146,23 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                   )}
                 </div>
 
-                <Input
-                  label="Caregiver Contact Number *"
-                  type="tel"
-                  required
-                  maxLength={10}
-                  value={formData.contactNumber}
-                  onChange={(e) =>
-                    setFormData({ ...formData, contactNumber: e.target.value.replace(/\D/g, '') })
-                  }
-                  
-                  placeholder="e.g. 9822055667"
+                <CaregiverContactFields
+                  contactNumber={formData.contactNumber}
+                  noPhoneAvailable={formData.noPhoneAvailable}
+                  alternateContactNumber={formData.alternateContactNumber}
+                  error={errorsByField['demographics-contactNumber']?.message}
+                  onChange={(updates) => {
+                    setFormData((prev) => {
+                      const next = { ...prev, ...updates };
+                      const hasValidPhone =
+                        next.noPhoneAvailable === true ||
+                        (typeof next.contactNumber === 'string' && /^[6-9]\d{9}$/.test(next.contactNumber));
+                      if (hasValidPhone) {
+                        clearFieldError('demographics-contactNumber', 'demographics.contactNumber', 'contactNumber');
+                      }
+                      return next;
+                    });
+                  }}
                 />
               </div>
 
@@ -2000,7 +2205,7 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                   <div>
                     <p className="font-bold text-sm">Consent Not Granted</p>
                     <p className="mt-0.5 text-rose-700">
-                      Under Alliance India child safeguarding protocols, intake cannot proceed without informed caregiver consent.
+                      Under Alliance India child safeguarding protocols, assessment cannot proceed without informed caregiver consent.
                     </p>
                   </div>
                 </div>
@@ -2067,7 +2272,13 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                 label="Child's Full Name *"
                 required
                 value={formData.childName}
-                onChange={(e) => setFormData({ ...formData, childName: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFormData({ ...formData, childName: val });
+                  if (val.trim()) {
+                    clearFieldError('demographics-childName', 'demographics.childName', 'childName');
+                  }
+                }}
                 
                 placeholder="e.g. Rahul Manoj S."
               />
@@ -2079,7 +2290,13 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                 type="date"
                 required
                 value={formData.dob}
-                onChange={(e) => setFormData({ ...formData, dob: e.target.value })}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFormData({ ...formData, dob: val });
+                  if (val.trim()) {
+                    clearFieldError('demographics-dob', 'demographics.dob', 'dob');
+                  }
+                }}
                 
               />
 
@@ -2156,6 +2373,7 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
             {/* Bilingual Paper Form A12 Address Block */}
             <div className="mt-6 pt-5 border-t border-teal-100 sm:col-span-2">
               <BilingualAddressBlock
+                lockedState={lockedState}
                 data={{
                   residenceType: formData.residenceType,
                   doorAndColony: formData.doorAndColony,
@@ -2163,16 +2381,17 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                   villageCity: formData.villageCity,
                   talukMandalBlock: formData.talukMandalBlock,
                   landmark: formData.landmark,
-                  state: formData.state,
+                  state: lockedState || formData.state,
                   district: formData.district,
                   pinCode: formData.pinCode,
-                  contactNumber: formData.contactNumber,
-                  noPhoneAvailable: formData.noPhoneAvailable,
-                  alternateContactNumber: formData.alternateContactNumber,
                 }}
                 onChange={(updates) => {
                   setFormData((prev) => {
-                    const merged = { ...prev, ...updates };
+                    const merged = {
+                      ...prev,
+                      ...updates,
+                      ...(lockedState ? { state: lockedState } : {}),
+                    };
                     const fullAddress = [
                       merged.doorAndColony,
                       merged.street,
@@ -3289,7 +3508,7 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                     Review &amp; Submitter Attestation
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Alliance India approval decision, data verification, and caseworker sign-off
+                    Alliance India approval decision, data verification, and field worker sign-off
                   </p>
                 </div>
               </div>
@@ -3318,7 +3537,7 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
               )}
               <div>
                 <h4 className="text-xs font-bold text-teal-950 uppercase tracking-wide">
-                  Caseworker Verification &amp; Accuracy Attestation *
+                  Field Worker Verification &amp; Accuracy Attestation *
                 </h4>
                 <p className="text-[11px] text-teal-800/90 mt-0.5">
                   Confirm all clinical metrics, educational needs, and guardian identity documents have been verified.
@@ -3409,6 +3628,34 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
           </div>
 
           {/* Form Action Footer */}
+          {formError && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              data-testid="edit-form-error-footer"
+              className="p-4 rounded-xl bg-rose-50 border border-rose-300 text-xs font-semibold text-rose-900 space-y-2"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
+                <span>{formError}</span>
+              </div>
+              {validationErrors.length > 0 && (
+                <div className="flex flex-wrap gap-2 pl-6">
+                  {validationErrors.map((err) => (
+                    <button
+                      key={err.elementId}
+                      type="button"
+                      onClick={() => navigateToValidationError(err)}
+                      className="underline text-rose-800 hover:text-rose-950 font-bold text-left cursor-pointer"
+                    >
+                      Fix {err.label || err.fieldKey}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center justify-between pt-4 pb-12">
             <Link href="/assessment/sync">
               <Button type="button" variant="secondary" className="px-5">

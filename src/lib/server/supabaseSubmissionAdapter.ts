@@ -560,7 +560,7 @@ export class SupabaseSubmissionAdapter {
               expectedVersion: input.expectedVersion,
               patch: input.patch,
               data: input.patch,
-              editor: session?.userId || (session as any)?.user?.name || (session as any)?.user?.email || 'Caseworker',
+              editor: session?.userId || (session as any)?.user?.name || (session as any)?.user?.email || 'Field Worker',
             },
           }),
         });
@@ -687,7 +687,7 @@ export class SupabaseSubmissionAdapter {
         district: existing.district,
         patch: input.patch,
         data: input.patch,
-        editor: session?.userId || (session as any)?.user?.name || (session as any)?.user?.email || 'Caseworker',
+        editor: session?.userId || (session as any)?.user?.name || (session as any)?.user?.email || 'Field Worker',
       },
       max_attempts: 5,
     });

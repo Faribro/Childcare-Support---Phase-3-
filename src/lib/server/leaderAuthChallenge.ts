@@ -227,14 +227,30 @@ export async function requestLeadershipAuthCode({
     name: leader.name,
     code: plainOtp,
     expiryMinutes: 10,
+    idempotencyKey: `leader-otp-${challengeId}`,
   });
 
   if (!emailResult.success) {
     // Invalidate challenge immediately on transmission failure
     await store.invalidateChallenge(challengeId).catch(() => {});
-    console.error('[LEADER_AUTH:EMAIL_DISPATCH_FAILED] Invalidation triggered. Sanitized reason:', emailResult.error);
-    // Return generic success to external client to prevent leaking allowlist membership through provider errors
+    console.error(
+      '[LEADER_AUTH:EMAIL_DISPATCH_FAILED]',
+      JSON.stringify({
+        isQuotaError: Boolean(emailResult.isQuotaError),
+        quotaRemaining: emailResult.remainingDailyQuota ?? null,
+        reason: emailResult.error || 'unknown',
+      })
+    );
     await waitForTimingFloor();
+    if (emailResult.isQuotaError) {
+      return {
+        success: false,
+        statusCode: 503,
+        error:
+          'Daily email sending limit has been reached. Please try again later or contact Administration.',
+      };
+    }
+    // Return generic success on non-quota provider failures to prevent leaking allowlist membership
     return { success: true, statusCode: 200 };
   }
 

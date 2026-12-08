@@ -138,7 +138,7 @@ export const TRANSLATIONS: Record<string, Record<string, string>> = {
     reading_badge: 'Reading Aloud...',
 
     // Live Guide Question Keys
-    child_date_of_intake: 'Date of Intake Visit',
+    child_date_of_intake: 'Date of Survey Visit',
     child_aadhaar_number: 'Child Aadhaar Number',
     bank_linked_phone: 'Bank Linked Mobile Number',
     art_status_q: 'Current ART Status',
@@ -269,7 +269,7 @@ export const TRANSLATIONS: Record<string, Record<string, string>> = {
     reading_badge: 'पढ़ा जा रहा है...',
 
     // Live Guide Question Keys
-    child_date_of_intake: 'प्रवेश भेंट की तिथि',
+    child_date_of_intake: 'सर्वेक्षण भेंट की तिथि',
     child_aadhaar_number: 'बच्चे का आधार नंबर',
     bank_linked_phone: 'बैंक से जुड़ा मोबाइल नंबर',
     art_status_q: 'वर्तमान एआरटी स्थिति',

@@ -4,44 +4,35 @@
     <base target="_top" />
     <meta charset="utf-8" />
     <style>
-      * {
-        box-sizing: border-box;
-      }
+      * { box-sizing: border-box; }
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         margin: 0;
-        padding: 18px 20px 20px;
+        padding: 16px 18px 20px;
         color: #0f172a;
         background: #ffffff;
         font-size: 13px;
       }
       .header {
-        border-bottom: 2px solid #1e3a8a;
+        border-bottom: 2px solid #0891b2;
         padding-bottom: 10px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
       }
-      .header h2 {
-        margin: 0;
-        font-size: 17px;
-        font-weight: 700;
-        color: #0f172a;
+      .header h2 { margin: 0; font-size: 16.5px; font-weight: 700; color: #0b3b52; }
+      .header p { margin: 4px 0 0; font-size: 11.5px; color: #475569; }
+      .notice {
+        font-size: 11px;
+        color: #164e63;
+        background: #ecfeff;
+        border: 1px solid #a5f3fc;
+        border-radius: 6px;
+        padding: 8px 10px;
+        margin-bottom: 12px;
+        line-height: 1.45;
       }
-      .header p {
-        margin: 4px 0 0;
-        font-size: 11.5px;
-        color: #475569;
-      }
-      .field {
-        margin-bottom: 14px;
-      }
-      .field label {
-        display: block;
-        font-size: 12px;
-        font-weight: 600;
-        color: #334155;
-        margin-bottom: 4px;
-      }
-      .field select {
+      .field { margin-bottom: 12px; }
+      .field label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+      .field select, .field input[type="email"] {
         width: 100%;
         padding: 8px 10px;
         border: 1px solid #cbd5e1;
@@ -50,101 +41,242 @@
         color: #0f172a;
         background: #fff;
       }
-      .field select:focus {
-        outline: 2px solid #1e3a8a;
+      .field select:focus, .field input[type="email"]:focus {
+        outline: 2px solid #0891b2;
         outline-offset: -1px;
-        border-color: #1e3a8a;
+        border-color: #0891b2;
       }
-      .notice {
-        font-size: 11px;
-        color: #475569;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        padding: 8px 10px;
-        margin-bottom: 14px;
-        line-height: 1.4;
-      }
-      .actions {
+      .email-add-row {
         display: flex;
-        justify-content: flex-end;
-        gap: 8px;
+        gap: 6px;
+        align-items: center;
       }
+      .email-add-row input { flex: 1; }
+      .chip-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .email-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: #e0f2fe;
+        border: 1px solid #7dd3fc;
+        color: #0c4a6e;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+      .email-chip button {
+        border: 0;
+        background: transparent;
+        color: #0369a1;
+        font-weight: 700;
+        cursor: pointer;
+        padding: 0 2px;
+        font-size: 13px;
+        line-height: 1;
+      }
+      .checklist-toolbar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 6px;
+        font-size: 11.5px;
+      }
+      .checklist {
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        max-height: 130px;
+        overflow-y: auto;
+        background: #f8fafc;
+      }
+      .check-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 10px;
+        border-bottom: 1px solid #e2e8f0;
+        font-size: 12px;
+      }
+      .check-row:last-child { border-bottom: 0; }
+      .check-row label { display: flex; align-items: center; gap: 7px; margin: 0; font-weight: 500; cursor: pointer; flex: 1; }
+      .badge-dup { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: #fef3c7; color: #92400e; font-weight: 600; }
+      .badge-ok { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: #dcfce7; color: #166534; font-weight: 600; }
+      .badge-err { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: #fee2e2; color: #991b1b; font-weight: 600; }
+      .preview-panel {
+        display: none;
+        margin-top: 12px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 10px;
+        background: #f8fafc;
+      }
+      .preview-panel.open { display: block; }
+      .preview-meta { font-size: 11.5px; color: #334155; margin-bottom: 8px; line-height: 1.45; }
+      .preview-frame {
+        width: 100%;
+        height: 170px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        background: #fff;
+      }
+      .confirm-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin-top: 8px;
+        padding: 8px;
+        background: #fffbeb;
+        border: 1px solid #fde68a;
+        border-radius: 6px;
+        font-size: 11.5px;
+        color: #78350f;
+      }
+      .add-card {
+        border: 1px solid #bae6fd;
+        background: #f0f9ff;
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 12px;
+      }
+      .add-card.hidden { display: none; }
+      .add-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+      .add-card input[type="text"], .add-card input[type="email"] {
+        width: 100%;
+        padding: 7px 9px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 12.5px;
+        background: #fff;
+      }
+      .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
       .btn {
         border: 0;
         border-radius: 6px;
-        padding: 9px 14px;
-        font-size: 12.5px;
+        padding: 8px 13px;
+        font-size: 12px;
         font-weight: 600;
         cursor: pointer;
       }
-      .btn-secondary {
-        background: #f1f5f9;
-        color: #334155;
-      }
-      .btn-primary {
-        background: #1e3a8a;
-        color: #ffffff;
-      }
-      .btn-primary:disabled {
-        background: #94a3b8;
-        cursor: not-allowed;
-      }
-      .status {
-        margin-top: 12px;
-        padding: 9px 11px;
-        border-radius: 6px;
-        font-size: 12px;
-        display: none;
-        line-height: 1.4;
-      }
-      .status.ok {
-        display: block;
-        background: #ecfdf5;
-        border: 1px solid #a7f3d0;
-        color: #065f46;
-      }
-      .status.err {
-        display: block;
-        background: #fef2f2;
-        border: 1px solid #fecaca;
-        color: #991b1b;
-      }
+      .btn-secondary { background: #e2e8f0; color: #1e293b; }
+      .btn-outline { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+      .btn-primary { background: #1e3a8a; color: #ffffff; }
+      .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+      .link-btn { background: none; border: 0; color: #1d4ed8; font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 0; text-decoration: underline; }
+      .status { margin-top: 10px; padding: 9px 11px; border-radius: 6px; font-size: 12px; display: none; line-height: 1.4; }
+      .status.ok { display: block; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
+      .status.err { display: block; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+      .outcomes { margin-top: 10px; border: 1px solid #e2e8f0; border-radius: 6px; display: none; }
+      .outcomes.open { display: block; }
     </style>
   </head>
   <body>
-    <div class="header">
-      <h2>Send Administration Access Code</h2>
-      <p>
-        Authorised operator: <strong><?= activeSenderHint || 'Google Workspace Admin' ?></strong>
-      </p>
+    <div class="header" style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+      <div>
+        <h2>Administration Launch Welcome Email</h2>
+        <p>Authorised operator: <strong><?= activeSenderHint || 'Google Workspace Admin' ?></strong></p>
+      </div>
+      <button type="button" id="toggleAddAdminBtn" class="btn btn-outline" style="white-space:nowrap;">+ Add Admin</button>
+    </div>
+
+    <div id="addAdminSection" class="add-card hidden">
+      <div style="font-size:12px;font-weight:700;color:#0b3b52;margin-bottom:2px;">Add New Programme Administrator</div>
+      <div style="font-size:11px;color:#0369a1;">Provisions active Leadership OTP allowlist access and optionally emails the 3-digit Gate Code immediately.</div>
+      <div class="add-grid">
+        <div>
+          <label for="newAdminName" style="display:block;font-size:11px;font-weight:600;color:#334155;margin-bottom:3px;">Full Name *</label>
+          <input id="newAdminName" type="text" placeholder="Dr. Priya Sharma" maxlength="120" />
+        </div>
+        <div>
+          <label for="newAdminEmail" style="display:block;font-size:11px;font-weight:600;color:#334155;margin-bottom:3px;">Email Address *</label>
+          <input id="newAdminEmail" type="email" placeholder="priya@allianceindia.org" maxlength="254" />
+        </div>
+      </div>
+      <div style="margin-top:8px;">
+        <label for="newAdminTitle" style="display:block;font-size:11px;font-weight:600;color:#334155;margin-bottom:3px;">Designation / Title</label>
+        <input id="newAdminTitle" type="text" placeholder="Programme Administrator" maxlength="120" />
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11.5px;color:#0f172a;">
+        <input type="checkbox" id="newAdminSendEmailChk" checked />
+        <span>Send warm welcome email &amp; 3-digit Administration Gate Code immediately</span>
+      </label>
+      <div class="actions">
+        <button type="button" id="createAdminBtn" class="btn btn-primary">Add Administrator &amp; Save</button>
+      </div>
     </div>
 
     <div class="notice">
-      Select an allowlisted Programme Administrator (Name &amp; Email). The confidential Administration portal gate code is dispatched by the portal server directly to that administrator&apos;s inbox and is never written to the Sheet.
+      Select approved Programme Administrators below. Each email is dispatched individually with the unified 3-digit Administration Gate Code, numbered-heart instructions, direct <code>/leadership/login</code> link, and Gate Code vs Login OTP guide. Gate codes are injected only on the server and never written to Sheet cells.
     </div>
 
     <form id="adminAccessForm" onsubmit="return handleSubmit(event);">
       <div class="field">
-        <label for="adminSelect">Authorised Administrator</label>
-        <select id="adminSelect" required></select>
+        <div class="checklist-toolbar">
+          <label for="adminSelect" style="margin-bottom:0;">Primary Authorised Administrator</label>
+          <button type="button" id="reloadAdminDirBtn" class="link-btn">Reload Directory</button>
+        </div>
+        <select id="adminSelect"></select>
+      </div>
+
+      <div class="field">
+        <label for="adminEmailInput">Enter Administrator Email Address (Direct / Additional Recipient)</label>
+        <div class="email-add-row">
+          <input id="adminEmailInput" type="email" placeholder="administrator@allianceindia.org" maxlength="254" autocomplete="email" />
+          <button type="button" id="addAdminEmailBtn" class="btn btn-outline">+ Add Email</button>
+        </div>
+        <div id="adminCustomChips" class="chip-list" aria-live="polite"></div>
+      </div>
+
+      <div class="field">
+        <div class="checklist-toolbar">
+          <span style="font-weight:600;color:#334155;">Batch Recipients (Individualized Dispatch)</span>
+          <button type="button" id="selectAllAdminBtn" class="link-btn">Select all approved</button>
+        </div>
+        <div id="adminChecklist" class="checklist"></div>
       </div>
 
       <div class="actions">
-        <button type="button" class="btn btn-secondary" onclick="google.script.host.close();">
-          Close
-        </button>
-        <button type="submit" id="sendBtn" class="btn btn-primary">
-          Send Access Code Email
-        </button>
+        <button type="button" class="btn btn-secondary" onclick="google.script.host.close();">Close</button>
+        <button type="button" id="previewBtn" class="btn btn-outline">Preview Launch Welcome Email</button>
+        <button type="submit" id="sendBtn" class="btn btn-primary">Send Access Code Email</button>
       </div>
     </form>
 
+    <div id="previewPanel" class="preview-panel" aria-live="polite">
+      <div id="previewMeta" class="preview-meta"></div>
+      <iframe id="previewFrame" class="preview-frame" title="Administration Welcome Email Preview"></iframe>
+      <label class="confirm-row">
+        <input type="checkbox" id="confirmPreviewChk" />
+        <span>I have reviewed the exact recipients, role scope, subject, and email preview above and confirm sending individualized welcome emails.</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;color:#475569;">
+        <input type="checkbox" id="allowDuplicateChk" />
+        <span>Allow resend even if an email was already delivered within the past 24 hours</span>
+      </label>
+      <div class="actions">
+        <button type="button" id="confirmBatchSendBtn" class="btn btn-primary" disabled>
+          Confirm &amp; Send Individualized Welcome Emails
+        </button>
+      </div>
+    </div>
+
     <div id="statusBox" class="status" role="alert"></div>
+    <div id="outcomesBox" class="outcomes"></div>
 
     <script>
       var ADMIN_CONTACTS = <?!= adminContactsJson ?> || [];
       var INITIAL_LOAD_ERROR = <?!= initialLoadErrorJson ?> || '';
+      var RAW_INIT_MODE = '<?= typeof initialMode !== "undefined" ? initialMode : "" ?>';
+      var INITIAL_MODE = (RAW_INIT_MODE && RAW_INIT_MODE.indexOf('<') === -1) ? RAW_INIT_MODE : 'send';
+      var lastPreviewTargets = [];
+      var failedOutcomes = [];
+      var customAdminEmails = [];
+      var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
       function setStatus(ok, text) {
         var box = document.getElementById('statusBox');
@@ -152,42 +284,408 @@
         box.textContent = text;
       }
 
-      (function init() {
-        var select = document.getElementById('adminSelect');
-        var btn = document.getElementById('sendBtn');
+      function renderCustomAdminChips() {
+        var wrap = document.getElementById('adminCustomChips');
+        wrap.innerHTML = '';
+        customAdminEmails.forEach(function(email) {
+          var chip = document.createElement('span');
+          chip.className = 'email-chip';
+          chip.textContent = email;
+          var rm = document.createElement('button');
+          rm.type = 'button';
+          rm.setAttribute('aria-label', 'Remove ' + email);
+          rm.textContent = '×';
+          rm.onclick = function() {
+            customAdminEmails = customAdminEmails.filter(function(e) { return e !== email; });
+            renderCustomAdminChips();
+          };
+          chip.appendChild(rm);
+          wrap.appendChild(chip);
+        });
+      }
 
-        if (!ADMIN_CONTACTS.length) {
+      function addCustomAdminEmailFromInput() {
+        var input = document.getElementById('adminEmailInput');
+        var raw = (input && input.value ? input.value : '').trim().toLowerCase();
+        if (!raw) return false;
+        if (!EMAIL_RE.test(raw)) {
+          setStatus(false, 'Please enter a valid Administrator email address.');
+          return false;
+        }
+        if (customAdminEmails.indexOf(raw) === -1) {
+          customAdminEmails.push(raw);
+          renderCustomAdminChips();
+        }
+        input.value = '';
+        setStatus(true, 'Added ' + raw + ' to Administrator email recipients.');
+        return true;
+      }
+
+      function getSelectedBatchTargets() {
+        var list = [];
+        var seen = {};
+        function pushTarget(email, id) {
+          var norm = (email || '').trim().toLowerCase();
+          if (!norm || seen[norm]) return;
+          seen[norm] = true;
+          list.push({ email: norm, id: id || '' });
+        }
+
+        var checked = document.querySelectorAll('#adminChecklist input[type="checkbox"]:checked');
+        for (var i = 0; i < checked.length; i++) {
+          pushTarget(checked[i].value, checked[i].dataset.leaderId || '');
+        }
+        customAdminEmails.forEach(function(email) { pushTarget(email, ''); });
+
+        var typedInput = document.getElementById('adminEmailInput');
+        var typedEmail = (typedInput && typedInput.value ? typedInput.value : '').trim().toLowerCase();
+        if (typedEmail && EMAIL_RE.test(typedEmail)) {
+          pushTarget(typedEmail, '');
+        }
+
+        if (!list.length) {
+          var select = document.getElementById('adminSelect');
+          if (select && select.value) {
+            var opt = select.options[select.selectedIndex];
+            pushTarget(select.value, opt ? (opt.dataset.leaderId || '') : '');
+          }
+        }
+        return list;
+      }
+
+      function renderOutcomes(outcomes) {
+        var box = document.getElementById('outcomesBox');
+        box.innerHTML = '';
+        failedOutcomes = [];
+        if (!outcomes || !outcomes.length) {
+          box.className = 'outcomes';
+          return;
+        }
+        box.className = 'outcomes open';
+        outcomes.forEach(function(item) {
+          var row = document.createElement('div');
+          row.className = 'check-row';
+          var left = document.createElement('span');
+          left.textContent = (item.recipientName ? item.recipientName + ' — ' : '') + item.recipientEmail;
+          var right = document.createElement('span');
+          if (item.status === 'SENT') {
+            right.className = 'badge-ok';
+            right.textContent = 'Sent (#' + (item.attemptNumber || 1) + ')';
+          } else if (item.status === 'SKIPPED_DUPLICATE') {
+            right.className = 'badge-dup';
+            right.textContent = 'Duplicate Skipped';
+          } else {
+            right.className = 'badge-err';
+            right.textContent = 'Failed: ' + (item.error || 'Error');
+            failedOutcomes.push(item);
+          }
+          row.appendChild(left);
+          row.appendChild(right);
+          box.appendChild(row);
+        });
+
+        if (failedOutcomes.length) {
+          var retryBar = document.createElement('div');
+          retryBar.style.cssText = 'padding:8px 10px;text-align:right;background:#fff1f2;';
+          var retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-primary';
+          retryBtn.textContent = 'Retry Failed (' + failedOutcomes.length + ')';
+          retryBtn.onclick = function() {
+            dispatchBatch(failedOutcomes.map(function(f) { return { email: f.recipientEmail }; }), failedOutcomes[0].deliveryId);
+          };
+          retryBar.appendChild(retryBtn);
+          box.appendChild(retryBar);
+        }
+      }
+
+      function renderAdminDirectoryControls(contacts) {
+        var select = document.getElementById('adminSelect');
+        var checklist = document.getElementById('adminChecklist');
+        select.innerHTML = '';
+        checklist.innerHTML = '';
+        select.disabled = false;
+
+        if (!contacts || !contacts.length) {
           var emptyOpt = document.createElement('option');
           emptyOpt.value = '';
-          emptyOpt.textContent = '-- No allowlisted administrators loaded --';
+          emptyOpt.textContent = '-- Directory unavailable (type administrator email below or click Reload) --';
           select.appendChild(emptyOpt);
-          select.disabled = true;
-          btn.disabled = true;
-          if (INITIAL_LOAD_ERROR) {
-            setStatus(false, INITIAL_LOAD_ERROR);
-          }
           return;
         }
 
-        ADMIN_CONTACTS.forEach(function(item) {
+        contacts.forEach(function(item, idx) {
           var opt = document.createElement('option');
           opt.value = item.email;
           opt.dataset.leaderId = item.id || '';
           opt.textContent = item.name + ' (' + item.email + ')';
           select.appendChild(opt);
+
+          var row = document.createElement('div');
+          row.className = 'check-row';
+          var label = document.createElement('label');
+          var chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.value = item.email;
+          chk.dataset.leaderId = item.id || '';
+          chk.checked = idx === 0;
+          var txt = document.createElement('span');
+          txt.textContent = item.name + ' (' + item.email + ')';
+          label.appendChild(chk);
+          label.appendChild(txt);
+          row.appendChild(label);
+
+          if (item.lastDelivery && item.lastDelivery.status) {
+            var badge = document.createElement('span');
+            badge.className = item.lastDelivery.status === 'SENT' ? 'badge-dup' : 'badge-err';
+            badge.textContent = item.lastDelivery.status === 'SENT' ? 'Sent recently' : item.lastDelivery.status;
+            row.appendChild(badge);
+          }
+          checklist.appendChild(row);
         });
+      }
+
+      (function init() {
+        var select = document.getElementById('adminSelect');
+        var checklist = document.getElementById('adminChecklist');
+        var previewBtn = document.getElementById('previewBtn');
+        var emailInput = document.getElementById('adminEmailInput');
+        var addEmailBtn = document.getElementById('addAdminEmailBtn');
+        var reloadBtn = document.getElementById('reloadAdminDirBtn');
+
+        if (addEmailBtn) {
+          addEmailBtn.addEventListener('click', addCustomAdminEmailFromInput);
+        }
+        if (emailInput) {
+          emailInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              addCustomAdminEmailFromInput();
+            }
+          });
+        }
+
+        if (reloadBtn) {
+          reloadBtn.addEventListener('click', function() {
+            if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+            reloadBtn.disabled = true;
+            setStatus(true, 'Reloading authorised administrators...');
+            google.script.run
+              .withSuccessHandler(function(res) {
+                reloadBtn.disabled = false;
+                if (!res || !res.ok) {
+                  setStatus(false, (res && res.message) || 'Could not reload administrator directory.');
+                  return;
+                }
+                ADMIN_CONTACTS = res.administrators || [];
+                renderAdminDirectoryControls(ADMIN_CONTACTS);
+                setStatus(true, 'Loaded ' + ADMIN_CONTACTS.length + ' allowlisted administrator(s).');
+              })
+              .withFailureHandler(function(err) {
+                reloadBtn.disabled = false;
+                setStatus(false, (err && err.message) ? err.message : 'Authorization or network error while reloading directory.');
+              })
+              .fetchAdminAccessContacts();
+          });
+        }
+
+        renderAdminDirectoryControls(ADMIN_CONTACTS);
+        if (!ADMIN_CONTACTS.length && INITIAL_LOAD_ERROR) {
+          setStatus(false, INITIAL_LOAD_ERROR);
+        }
+
+        select.addEventListener('change', function() {
+          var boxes = checklist.querySelectorAll('input[type="checkbox"]');
+          for (var i = 0; i < boxes.length; i++) {
+            boxes[i].checked = (boxes[i].value === select.value);
+          }
+        });
+
+        document.getElementById('selectAllAdminBtn').addEventListener('click', function() {
+          var boxes = checklist.querySelectorAll('input[type="checkbox"]');
+          for (var i = 0; i < boxes.length; i++) boxes[i].checked = true;
+        });
+
+        document.getElementById('confirmPreviewChk').addEventListener('change', function(e) {
+          document.getElementById('confirmBatchSendBtn').disabled = !e.target.checked;
+        });
+
+        previewBtn.addEventListener('click', handlePreview);
+        document.getElementById('confirmBatchSendBtn').addEventListener('click', function() {
+          dispatchBatch(lastPreviewTargets);
+        });
+
+        if (INITIAL_MODE === 'preview' && ADMIN_CONTACTS.length && typeof google !== 'undefined' && google.script && google.script.run) {
+          handlePreview();
+        }
+
+        var toggleAddBtn = document.getElementById('toggleAddAdminBtn');
+        var addSection = document.getElementById('addAdminSection');
+        var createAdminBtn = document.getElementById('createAdminBtn');
+        if (toggleAddBtn && addSection) {
+          toggleAddBtn.addEventListener('click', function() {
+            var isHidden = addSection.classList.contains('hidden');
+            if (isHidden) {
+              addSection.classList.remove('hidden');
+              toggleAddBtn.textContent = 'Hide Add Form';
+            } else {
+              addSection.classList.add('hidden');
+              toggleAddBtn.textContent = '+ Add Admin';
+            }
+          });
+        }
+        if (createAdminBtn) {
+          createAdminBtn.addEventListener('click', function() {
+            var fullName = (document.getElementById('newAdminName').value || '').trim();
+            var email = (document.getElementById('newAdminEmail').value || '').trim().toLowerCase();
+            var title = (document.getElementById('newAdminTitle').value || '').trim();
+            var sendWelcomeEmail = Boolean(document.getElementById('newAdminSendEmailChk').checked);
+
+            if (fullName.length < 2) {
+              setStatus(false, 'Enter the new Administrator full name (at least 2 characters).');
+              return;
+            }
+            if (!EMAIL_RE.test(email)) {
+              setStatus(false, 'Enter a valid Administrator email address.');
+              return;
+            }
+            if (typeof google === 'undefined' || !google.script || !google.script.run) {
+              setStatus(false, 'Apps Script runtime unavailable in this context.');
+              return;
+            }
+
+            createAdminBtn.disabled = true;
+            createAdminBtn.textContent = 'Saving...';
+            setStatus(true, 'Provisioning Administrator account & dispatching Gate Code email...');
+            google.script.run
+              .withSuccessHandler(function(res) {
+                createAdminBtn.disabled = false;
+                createAdminBtn.textContent = 'Add Administrator & Save';
+                if (!res || !res.ok) {
+                  setStatus(false, (res && res.message) || 'Unable to add Administrator.');
+                  return;
+                }
+                if (Array.isArray(res.administrators) && res.administrators.length) {
+                  ADMIN_CONTACTS = res.administrators;
+                  renderAdminDirectoryControls(ADMIN_CONTACTS);
+                }
+                if (res.administrator && res.administrator.email) {
+                  var sel = document.getElementById('adminSelect');
+                  sel.value = res.administrator.email;
+                }
+                document.getElementById('newAdminName').value = '';
+                document.getElementById('newAdminEmail').value = '';
+                document.getElementById('newAdminTitle').value = '';
+                setStatus(true, res.message || 'Administrator added and saved.');
+              })
+              .withFailureHandler(function(err) {
+                createAdminBtn.disabled = false;
+                createAdminBtn.textContent = 'Add Administrator & Save';
+                setStatus(false, (err && err.message) ? err.message : 'Apps Script error while adding Administrator.');
+              })
+              .submitAddAdministrator({
+                fullName: fullName,
+                email: email,
+                title: title || 'Programme Administrator',
+                sendWelcomeEmail: sendWelcomeEmail
+              });
+          });
+        }
       })();
+
+      function handlePreview() {
+        var targets = getSelectedBatchTargets();
+        if (!targets.length) {
+          setStatus(false, 'Select at least one authorised Programme Administrator to preview.');
+          return;
+        }
+        var previewBtn = document.getElementById('previewBtn');
+        previewBtn.disabled = true;
+        setStatus(true, 'Generating server-side email preview...');
+
+        google.script.run
+          .withSuccessHandler(function(result) {
+            previewBtn.disabled = false;
+            if (!result || !result.ok || !result.preview) {
+              setStatus(false, (result && result.message) || 'Failed to generate preview.');
+              return;
+            }
+            var p = result.preview;
+            lastPreviewTargets = p.recipients.map(function(r) { return { email: r.email, id: r.id }; });
+            var dupCount = p.recipients.filter(function(r) { return r.hasRecentDuplicate; }).length;
+            var metaEl = document.getElementById('previewMeta');
+            metaEl.textContent =
+              'Role: ' + p.roleLabel +
+              ' | Subject: ' + p.subject +
+              ' | Link: ' + p.signInUrl +
+              ' | Recipients (' + p.recipients.length + '): ' +
+              p.recipients.map(function(r) { return r.email + (r.hasRecentDuplicate ? ' [sent <24h]' : ''); }).join(', ') +
+              (dupCount ? ' — Note: Duplicate resend protection will skip recent recipients unless override is checked.' : '');
+            document.getElementById('previewFrame').srcdoc = p.html || '';
+            document.getElementById('confirmPreviewChk').checked = false;
+            document.getElementById('confirmBatchSendBtn').disabled = true;
+            document.getElementById('previewPanel').className = 'preview-panel open';
+            setStatus(true, 'Preview ready. Review details and confirm before sending.');
+          })
+          .withFailureHandler(function(err) {
+            previewBtn.disabled = false;
+            setStatus(false, (err && err.message) ? err.message : 'Preview request failed.');
+          })
+          .submitAdminAccessPreview({ targets: targets });
+      }
+
+      function dispatchBatch(targets, retryDeliveryId) {
+        var confirmBtn = document.getElementById('confirmBatchSendBtn');
+        var allowDup = Boolean(document.getElementById('allowDuplicateChk').checked);
+        confirmBtn.disabled = true;
+        setStatus(true, 'Sending individualized Administration launch welcome emails...');
+
+        google.script.run
+          .withSuccessHandler(function(result) {
+            confirmBtn.disabled = !document.getElementById('confirmPreviewChk').checked;
+            if (result && result.ok) {
+              setStatus(true, result.message || 'Administration welcome emails dispatched.');
+              renderOutcomes(result.outcomes || []);
+            } else {
+              setStatus(false, (result && result.message) || 'Unable to dispatch emails.');
+            }
+          })
+          .withFailureHandler(function(err) {
+            confirmBtn.disabled = !document.getElementById('confirmPreviewChk').checked;
+            setStatus(false, (err && err.message) ? err.message : 'Apps Script error.');
+          })
+          .submitAdminAccessDispatch({
+            targets: targets,
+            confirmedPreview: true,
+            allowDuplicateResend: allowDup,
+            retryDeliveryId: retryDeliveryId || undefined
+          });
+      }
 
       function handleSubmit(e) {
         e.preventDefault();
-        var select = document.getElementById('adminSelect');
         var btn = document.getElementById('sendBtn');
+        var typedEl = document.getElementById('adminEmailInput');
+        var typedEmail = (typedEl && typedEl.value ? typedEl.value : '').trim().toLowerCase();
+
+        if (customAdminEmails.length > 0 || (typedEmail && EMAIL_RE.test(typedEmail))) {
+          var targets = getSelectedBatchTargets();
+          if (!targets.length) {
+            setStatus(false, 'Please select or enter an authorised Administrator email.');
+            return false;
+          }
+          handlePreview();
+          setStatus(true, 'Review your email preview below and tick the confirmation box to dispatch.');
+          return false;
+        }
+
+        var select = document.getElementById('adminSelect');
         var selectedOption = select.options[select.selectedIndex];
         var targetEmail = select.value;
         var targetId = selectedOption ? (selectedOption.dataset.leaderId || '') : '';
 
         if (!targetEmail) {
-          setStatus(false, 'Please select an authorised Administrator.');
+          setStatus(false, 'Please select an authorised Administrator or enter an email address.');
           return false;
         }
 

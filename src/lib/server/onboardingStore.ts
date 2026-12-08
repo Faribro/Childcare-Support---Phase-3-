@@ -71,12 +71,20 @@ export interface OnboardingStore {
   approveStateTeamRegistration(id: string, approvedBy: string, assignedState?: string): Promise<boolean>;
   rejectStateTeamRegistration(id: string, rejectedBy: string, reason?: string): Promise<boolean>;
   revokeStateTeamRegistration(id: string, revokedBy: string, reason?: string): Promise<boolean>;
+  deleteStateTeamRegistrationCascade(id: string): Promise<{
+    deleted: boolean;
+    workEmail?: string;
+    deletedRegistrations: number;
+    revokedInvitations: number;
+    revokedAccessInvitations: number;
+  }>;
   updateRegistrationNotes(id: string, notes: string): Promise<boolean>;
   listStateTeamRegistrations(): Promise<StateTeamRegistration[]>;
 
   createStateTeamAccessInvitation(data: {
     invitedEmail: string;
     assignedState: string;
+    organization?: string;
     codeSalt: string;
     codeVerifier: string;
     issuedBy: string;
@@ -295,14 +303,17 @@ export class MemoryOnboardingStore implements OnboardingStore {
     const reg = this.registrations.get(id);
     if (!reg) return false;
     const now = Date.now();
+    const wasRestricted =
+      reg.status === 'REVOKED' || reg.status === 'REJECTED' || reg.status === 'SUSPENDED';
     reg.status = 'APPROVED';
+    reg.emailVerified = true;
     reg.approvedBy = approvedBy;
     reg.approvedAt = now;
     reg.assignedState = canonicalizeStateName(assignedState || reg.assignedState || reg.requestedState);
     reg.revokedBy = null;
     reg.revokedAt = null;
     reg.revocationReason = null;
-    reg.authVersion = Math.max(1, reg.authVersion || 1);
+    reg.authVersion = wasRestricted ? (reg.authVersion || 1) + 1 : Math.max(1, reg.authVersion || 1);
     reg.updatedAt = now;
     this.registrations.set(reg.id, reg);
     return true;
@@ -358,6 +369,68 @@ export class MemoryOnboardingStore implements OnboardingStore {
     return true;
   }
 
+  async deleteStateTeamRegistrationCascade(id: string): Promise<{
+    deleted: boolean;
+    workEmail?: string;
+    deletedRegistrations: number;
+    revokedInvitations: number;
+    revokedAccessInvitations: number;
+  }> {
+    const target = this.registrations.get(id);
+    if (!target) {
+      return {
+        deleted: false,
+        deletedRegistrations: 0,
+        revokedInvitations: 0,
+        revokedAccessInvitations: 0,
+      };
+    }
+
+    const normEmail = target.workEmail.trim().toLowerCase();
+    const deletedIds = new Set<string>([id]);
+    for (const [regId, reg] of this.registrations.entries()) {
+      if ((reg.workEmail || '').trim().toLowerCase() === normEmail) {
+        deletedIds.add(regId);
+      }
+    }
+    for (const regId of deletedIds) {
+      this.registrations.delete(regId);
+    }
+
+    deactivateCredential(normEmail);
+    this.stateTeamChallenges.delete(normEmail);
+
+    const now = Date.now();
+    let revokedInvitations = 0;
+    for (const inv of this.invitations.values()) {
+      if (deletedIds.has(inv.stateTeamId) && inv.status === 'ACTIVE') {
+        inv.status = 'REVOKED';
+        inv.revokedAt = now;
+        this.invitations.set(inv.id, inv);
+        revokedInvitations++;
+      }
+    }
+
+    let revokedAccessInvitations = 0;
+    for (const acc of this.accessInvitations.values()) {
+      if ((acc.invitedEmail || '').trim().toLowerCase() === normEmail && acc.status === 'ACTIVE') {
+        acc.status = 'REVOKED';
+        acc.revokedBy = 'admin:registration_reset';
+        acc.revokedAt = now;
+        this.accessInvitations.set(acc.id, acc);
+        revokedAccessInvitations++;
+      }
+    }
+
+    return {
+      deleted: true,
+      workEmail: normEmail,
+      deletedRegistrations: deletedIds.size,
+      revokedInvitations,
+      revokedAccessInvitations,
+    };
+  }
+
   async updateRegistrationNotes(id: string, notes: string): Promise<boolean> {
     const reg = this.registrations.get(id);
     if (!reg) return false;
@@ -374,16 +447,19 @@ export class MemoryOnboardingStore implements OnboardingStore {
   async createStateTeamAccessInvitation(data: {
     invitedEmail: string;
     assignedState: string;
+    organization?: string;
     codeSalt: string;
     codeVerifier: string;
     issuedBy: string;
     expiresAt: number;
     note?: string;
   }): Promise<StateTeamAccessInvitation> {
+    const cleanOrg = data.organization?.trim() || undefined;
     const inv: StateTeamAccessInvitation = {
       id: `st_acc_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`,
       invitedEmail: data.invitedEmail.trim().toLowerCase(),
       assignedState: canonicalizeStateName(data.assignedState) || data.assignedState.trim(),
+      ...(cleanOrg ? { organization: cleanOrg } : {}),
       codeSalt: data.codeSalt,
       codeVerifier: data.codeVerifier,
       status: 'ACTIVE',
@@ -509,16 +585,15 @@ export class MemoryOnboardingStore implements OnboardingStore {
 
   async getActiveInvitationForCoordinator(stateTeamId: string): Promise<StateTeamInvitation | null> {
     const now = Date.now();
-    for (const inv of this.invitations.values()) {
-      if (
-        inv.stateTeamId === stateTeamId &&
-        inv.status === 'ACTIVE' &&
-        inv.expiresAt > now
-      ) {
-        return { ...inv };
-      }
-    }
-    return null;
+    const active = Array.from(this.invitations.values())
+      .filter(
+        (inv) =>
+          inv.stateTeamId === stateTeamId &&
+          inv.status === 'ACTIVE' &&
+          inv.expiresAt > now
+      )
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return active.length > 0 ? { ...active[0] } : null;
   }
 
   async getActiveInvitationForState(state: string): Promise<StateTeamInvitation | null> {
@@ -886,6 +961,13 @@ export class UnavailableOnboardingStore implements OnboardingStore {
   async approveStateTeamRegistration(): Promise<boolean> { throw new Error(this.reason); }
   async rejectStateTeamRegistration(): Promise<boolean> { throw new Error(this.reason); }
   async revokeStateTeamRegistration(): Promise<boolean> { throw new Error(this.reason); }
+  async deleteStateTeamRegistrationCascade(): Promise<{
+    deleted: boolean;
+    workEmail?: string;
+    deletedRegistrations: number;
+    revokedInvitations: number;
+    revokedAccessInvitations: number;
+  }> { throw new Error(this.reason); }
   async updateRegistrationNotes(): Promise<boolean> { throw new Error(this.reason); }
   async listStateTeamRegistrations(): Promise<StateTeamRegistration[]> { throw new Error(this.reason); }
   async createStateTeamAccessInvitation(): Promise<StateTeamAccessInvitation> { throw new Error(this.reason); }
@@ -1176,7 +1258,11 @@ export class SupabaseOnboardingStore implements OnboardingStore {
     const authoritativeState = canonicalizeStateName(
       assignedState || existing.assignedState || existing.requestedState
     );
-    const nextAuthVersion = Math.max(1, existing.authVersion || 1);
+    const wasRestricted =
+      existing.status === 'REVOKED' || existing.status === 'REJECTED' || existing.status === 'SUSPENDED';
+    const nextAuthVersion = wasRestricted
+      ? (existing.authVersion || 1) + 1
+      : Math.max(1, existing.authVersion || 1);
     notesObj.__securityMeta = {
       ...(notesObj.__securityMeta || {}),
       assignedState: authoritativeState,
@@ -1261,16 +1347,19 @@ export class SupabaseOnboardingStore implements OnboardingStore {
   async createStateTeamAccessInvitation(data: {
     invitedEmail: string;
     assignedState: string;
+    organization?: string;
     codeSalt: string;
     codeVerifier: string;
     issuedBy: string;
     expiresAt: number;
     note?: string;
   }): Promise<StateTeamAccessInvitation> {
+    const cleanOrg = data.organization?.trim() || undefined;
     const inv: StateTeamAccessInvitation = {
       id: `st_acc_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`,
       invitedEmail: data.invitedEmail.trim().toLowerCase(),
       assignedState: canonicalizeStateName(data.assignedState) || data.assignedState.trim(),
+      ...(cleanOrg ? { organization: cleanOrg } : {}),
       codeSalt: data.codeSalt,
       codeVerifier: data.codeVerifier,
       status: 'ACTIVE',
@@ -1359,6 +1448,55 @@ export class SupabaseOnboardingStore implements OnboardingStore {
     inv.revokedBy = revokedBy;
     inv.revokedAt = Date.now();
     return true;
+  }
+
+  async deleteStateTeamRegistrationCascade(id: string): Promise<{
+    deleted: boolean;
+    workEmail?: string;
+    deletedRegistrations: number;
+    revokedInvitations: number;
+    revokedAccessInvitations: number;
+  }> {
+    const target = await this.getStateTeamRegistrationById(id);
+    if (!target) {
+      return {
+        deleted: false,
+        deletedRegistrations: 0,
+        revokedInvitations: 0,
+        revokedAccessInvitations: 0,
+      };
+    }
+
+    const normEmail = target.workEmail.trim().toLowerCase();
+    deactivateCredential(normEmail);
+
+    const byIdRes = await fetch(
+      `${this.baseUrl}/rest/v1/state_team_registrations?id=eq.${encodeURIComponent(id)}`,
+      { method: 'DELETE', headers: this.headers }
+    );
+    await fetch(
+      `${this.baseUrl}/rest/v1/state_team_registrations?work_email=eq.${encodeURIComponent(normEmail)}`,
+      { method: 'DELETE', headers: this.headers }
+    ).catch(() => null);
+
+    const now = Date.now();
+    let revokedAccessInvitations = 0;
+    for (const acc of this.supabaseAccessInvitationsFallback.values()) {
+      if ((acc.invitedEmail || '').trim().toLowerCase() === normEmail && acc.status === 'ACTIVE') {
+        acc.status = 'REVOKED';
+        acc.revokedBy = 'admin:registration_reset';
+        acc.revokedAt = now;
+        revokedAccessInvitations++;
+      }
+    }
+
+    return {
+      deleted: byIdRes.ok,
+      workEmail: normEmail,
+      deletedRegistrations: byIdRes.ok ? 1 : 0,
+      revokedInvitations: 0,
+      revokedAccessInvitations,
+    };
   }
 
   async updateRegistrationNotes(id: string, notes: string): Promise<boolean> {
@@ -2123,16 +2261,19 @@ export class FirestoreOnboardingStore implements OnboardingStore {
     if (!snap.exists) return false;
     const prev = snap.data() as StateTeamRegistration;
     const now = Date.now();
+    const wasRestricted =
+      prev.status === 'REVOKED' || prev.status === 'REJECTED' || prev.status === 'SUSPENDED';
     await db.collection(STATE_TEAM_REGISTRATIONS_COLLECTION).doc(id).set({
       ...prev,
       status: 'APPROVED',
+      emailVerified: true,
       approvedBy,
       approvedAt: now,
       assignedState: canonicalizeStateName(assignedState || prev.assignedState || prev.requestedState),
       revokedBy: null,
       revokedAt: null,
       revocationReason: null,
-      authVersion: Math.max(1, prev.authVersion || 1),
+      authVersion: wasRestricted ? (prev.authVersion || 1) + 1 : Math.max(1, prev.authVersion || 1),
       reviewedBy: approvedBy,
       reviewedAt: now,
       updatedAt: now,
@@ -2202,6 +2343,111 @@ export class FirestoreOnboardingStore implements OnboardingStore {
     return true;
   }
 
+  async deleteStateTeamRegistrationCascade(id: string): Promise<{
+    deleted: boolean;
+    workEmail?: string;
+    deletedRegistrations: number;
+    revokedInvitations: number;
+    revokedAccessInvitations: number;
+  }> {
+    const db = await this.getDb();
+    const snap = await db.collection(STATE_TEAM_REGISTRATIONS_COLLECTION).doc(id).get();
+    if (!snap.exists) {
+      return {
+        deleted: false,
+        deletedRegistrations: 0,
+        revokedInvitations: 0,
+        revokedAccessInvitations: 0,
+      };
+    }
+
+    const target = snap.data() as StateTeamRegistration;
+    const normEmail = (target.workEmail || '').trim().toLowerCase();
+    const idsToDelete = new Set<string>([id]);
+
+    if (normEmail) {
+      try {
+        const dupSnap = await db
+          .collection(STATE_TEAM_REGISTRATIONS_COLLECTION)
+          .where('workEmail', '==', normEmail)
+          .get();
+        for (const doc of dupSnap.docs || []) {
+          idsToDelete.add(doc.id);
+        }
+      } catch {}
+    }
+
+    let deletedRegistrations = 0;
+    for (const delId of idsToDelete) {
+      await db.collection(STATE_TEAM_REGISTRATIONS_COLLECTION).doc(delId).delete();
+      deletedRegistrations++;
+    }
+
+    if (normEmail) {
+      try {
+        await deactivateCredentialInFirestore(normEmail, db);
+      } catch {}
+      deactivateCredential(normEmail);
+      try {
+        await this.deleteStateTeamChallenge(normEmail);
+      } catch {}
+    }
+
+    const now = Date.now();
+    let revokedInvitations = 0;
+    for (const delId of idsToDelete) {
+      try {
+        const invSnap = await db
+          .collection(STATE_TEAM_INVITATIONS_COLLECTION)
+          .where('stateTeamId', '==', delId)
+          .get();
+        for (const invDoc of invSnap.docs || []) {
+          const inv = invDoc.data() as StateTeamInvitation;
+          if (inv.status === 'ACTIVE') {
+            await db.collection(STATE_TEAM_INVITATIONS_COLLECTION).doc(invDoc.id).set({
+              ...inv,
+              status: 'REVOKED',
+              revokedAt: now,
+              updatedAt: now,
+            });
+            revokedInvitations++;
+          }
+        }
+      } catch {}
+    }
+
+    let revokedAccessInvitations = 0;
+    if (normEmail) {
+      try {
+        const accSnap = await db
+          .collection(STATE_TEAM_ACCESS_INVITATIONS_COLLECTION)
+          .where('invitedEmail', '==', normEmail)
+          .get();
+        for (const accDoc of accSnap.docs || []) {
+          const acc = accDoc.data() as StateTeamAccessInvitation;
+          if (acc.status === 'ACTIVE') {
+            await db.collection(STATE_TEAM_ACCESS_INVITATIONS_COLLECTION).doc(accDoc.id).set({
+              ...acc,
+              status: 'REVOKED',
+              revokedBy: 'admin:registration_reset',
+              revokedAt: now,
+              expiresAtDate: new Date(acc.expiresAt),
+            });
+            revokedAccessInvitations++;
+          }
+        }
+      } catch {}
+    }
+
+    return {
+      deleted: deletedRegistrations > 0,
+      workEmail: normEmail || undefined,
+      deletedRegistrations,
+      revokedInvitations,
+      revokedAccessInvitations,
+    };
+  }
+
   async updateRegistrationNotes(id: string, notes: string): Promise<boolean> {
     const db = await this.getDb();
     const snap = await db.collection(STATE_TEAM_REGISTRATIONS_COLLECTION).doc(id).get();
@@ -2223,6 +2469,7 @@ export class FirestoreOnboardingStore implements OnboardingStore {
   async createStateTeamAccessInvitation(data: {
     invitedEmail: string;
     assignedState: string;
+    organization?: string;
     codeSalt: string;
     codeVerifier: string;
     issuedBy: string;
@@ -2231,10 +2478,12 @@ export class FirestoreOnboardingStore implements OnboardingStore {
   }): Promise<StateTeamAccessInvitation> {
     const db = await this.getDb();
     const id = `st_acc_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const cleanOrg = data.organization?.trim() || undefined;
     const inv: StateTeamAccessInvitation = {
       id,
       invitedEmail: data.invitedEmail.trim().toLowerCase(),
       assignedState: canonicalizeStateName(data.assignedState) || data.assignedState.trim(),
+      ...(cleanOrg ? { organization: cleanOrg } : {}),
       codeSalt: data.codeSalt,
       codeVerifier: data.codeVerifier,
       status: 'ACTIVE',
@@ -2421,7 +2670,8 @@ export class FirestoreOnboardingStore implements OnboardingStore {
 
     const active = (snap.docs || [])
       .map((d: any) => d.data() as StateTeamInvitation)
-      .filter((inv: StateTeamInvitation) => inv.status === 'ACTIVE' && Date.now() <= inv.expiresAt);
+      .filter((inv: StateTeamInvitation) => inv.status === 'ACTIVE' && Date.now() <= inv.expiresAt)
+      .sort((a: StateTeamInvitation, b: StateTeamInvitation) => (b.createdAt || 0) - (a.createdAt || 0));
 
     return active.length > 0 ? active[0] : null;
   }
@@ -2785,6 +3035,17 @@ export function getOnboardingStore(): OnboardingStore {
 
   if (isProductionOrStaging) {
     return new UnavailableOnboardingStore('Database credentials missing in production/staging. Onboarding store disabled.');
+  }
+
+  if (process.env.NODE_ENV === 'development') {
+    const devGlobal = globalThis as typeof globalThis & {
+      __cscDevOnboardingStore?: MemoryOnboardingStore;
+    };
+    if (!devGlobal.__cscDevOnboardingStore) {
+      devGlobal.__cscDevOnboardingStore = new MemoryOnboardingStore();
+    }
+    globalOnboardingStore = devGlobal.__cscDevOnboardingStore;
+    return globalOnboardingStore;
   }
 
   const mem = new MemoryOnboardingStore();

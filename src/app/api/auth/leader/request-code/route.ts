@@ -11,6 +11,7 @@ import {
   extractDeviceBindingSecret,
   attachDeviceBindingCookie,
 } from '@/lib/server/leaderSessionStore';
+import { authorizeLeaderGateOrSession } from '@/lib/server/staffAccessGateService';
 import { logSecurityEvent, validateMutationOrigin } from '@/lib/server/authorisation';
 
 export const dynamic = 'force-dynamic';
@@ -50,6 +51,26 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       { status: 'error', code: 'CSRF_REJECTED', message: originCheck.reason || 'Forbidden request origin.' },
       { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  // Gate boundary enforcement: require valid Staff Access Administration gate token
+  // (or active Leadership session) whenever gate policy is active.
+  if (!(await authorizeLeaderGateOrSession(req))) {
+    logSecurityEvent({
+      actor: 'leader_request_code',
+      actorRole: 'UNKNOWN',
+      eventType: 'ACCESS_DENIED',
+      outcome: 'DENY',
+      details: 'Blocked POST /api/auth/leader/request-code without valid Administration Staff Access gate',
+    });
+    return NextResponse.json(
+      {
+        status: 'error',
+        code: 'GATE_REQUIRED',
+        message: 'Administration Staff Access gate verification is required before requesting a login OTP.',
+      },
+      { status: 401, headers: NO_STORE_HEADERS }
     );
   }
 

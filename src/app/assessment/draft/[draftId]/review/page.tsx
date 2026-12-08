@@ -217,7 +217,7 @@ export default function DraftReviewPage() {
         } catch (_) {}
       }
       if (!orgEmail) {
-        orgEmail = 'verified.caseworker@allianceindia.org';
+        orgEmail = 'verified.fieldworker@allianceindia.org';
       }
 
       const finalPayload: AssessmentRecord = {
@@ -278,7 +278,7 @@ export default function DraftReviewPage() {
 
       // ── NON-BLOCKING LOCAL PERSISTENCE ──
       // Record is durably stored in Dexie IndexedDB. Immediately transition
-      // the UI so caseworkers do not wait 15 seconds for upstream replication.
+      // the UI so field workers do not wait 15 seconds for upstream replication.
       setSubmitStatus('success');
 
       if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -893,7 +893,7 @@ export default function DraftReviewPage() {
             <div>
               <span className="text-slate-400 block mb-0.5">Form Submitted By</span>
               <span className="font-semibold text-slate-800">
-                {record.finalReview?.formSubmittedBy || 'Caseworker'}
+                {record.finalReview?.formSubmittedBy || 'Field Worker'}
               </span>
             </div>
             <div className="sm:col-span-2">
@@ -911,13 +911,13 @@ export default function DraftReviewPage() {
           </div>
         </section>
 
-        {/* Caseworker Attestation & Verification Checkbox */}
+        {/* Field Worker Attestation & Verification Checkbox */}
         <section className="bg-teal-50/50 rounded-2xl border border-teal-200 p-5 sm:p-6 space-y-4">
           <div className="flex items-start space-x-3">
             <ShieldCheck className="h-5 w-5 text-teal-700 shrink-0 mt-0.5" />
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Caseworker Attestation & Final Verification
+                Field Worker Attestation & Final Verification
               </h3>
               <p className="text-xs text-slate-600 mt-1 leading-relaxed">
                 I verify that all information in this assessment has been checked with the caregiver

@@ -37,9 +37,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { email, purpose = 'login' } = body || {};
+    const { email, purpose = 'login', requestId, idempotencyKey } = body || {};
 
-    const result = await requestFieldEmailOtp({ email, purpose });
+    const result = await requestFieldEmailOtp({
+      email,
+      purpose,
+      requestId: typeof requestId === 'string' ? requestId : typeof idempotencyKey === 'string' ? idempotencyKey : undefined,
+    });
 
     const responsePayload: Record<string, any> = {
       status: result.success ? 'success' : 'error',

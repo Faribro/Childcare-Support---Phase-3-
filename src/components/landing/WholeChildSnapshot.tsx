@@ -135,7 +135,7 @@ export function WholeChildSnapshot() {
               Why it matters: a whole-child snapshot.
             </h2>
             <p className="mt-3 text-base sm:text-lg text-slate-700 font-medium leading-relaxed">
-              Children are not isolated clinical metrics. Frontline caseworkers assemble the complete picture of health,
+              Children are not isolated clinical metrics. Frontline field workers assemble the complete picture of health,
               schooling, and family stability so programs can coordinate actionable support with dignity.
             </p>
           </div>
@@ -176,7 +176,7 @@ export function WholeChildSnapshot() {
 
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-            {/* Illustrated Artwork: Caseworker, Child, Measuring Pole & Nutrition Basket */}
+            {/* Illustrated Artwork: Field Worker, Child, Measuring Pole & Nutrition Basket */}
             <div className="lg:col-span-6 flex justify-center order-2 lg:order-1">
               <div 
                 className="relative w-full max-w-[440px] rounded-3xl p-4 sm:p-6 bg-white/10 backdrop-blur-xs border border-white/20 shadow-xl overflow-hidden"
@@ -245,9 +245,9 @@ export function WholeChildSnapshot() {
                     <circle cx="176" cy="94" r="4" fill="#E8B48B" />
                   </g>
 
-                  {/* Illustrated Caseworker (Supportive Presence) */}
+                  {/* Illustrated Field Worker (Supportive Presence) */}
                   <g>
-                    {/* Caseworker Head */}
+                    {/* Field Worker Head */}
                     <circle cx="230" cy="85" r="24" fill="#D49A70" />
                     {/* Hair */}
                     <path d="M210,80 Q230,55 252,75 Q254,65 240,60 Q220,60 210,80 Z" fill="#1C1917" />
@@ -260,7 +260,7 @@ export function WholeChildSnapshot() {
                     {/* ID Badge Lanyard */}
                     <path d="M222,110 L230,140 L238,110" stroke="#FEF08A" strokeWidth="2" fill="none" />
                     <rect x="225" y="140" width="10" height="14" rx="2" fill="#FFFFFF" stroke="#D1D5DB" />
-                    {/* Caseworker Holding Clipboard */}
+                    {/* Field Worker Holding Clipboard */}
                     <rect x="250" y="125" width="28" height="38" rx="3" fill="#D97706" transform="rotate(10 250 125)" />
                     <rect x="254" y="130" width="20" height="28" rx="2" fill="#FFFBEB" transform="rotate(10 250 125)" />
                     {/* Legs */}
@@ -606,7 +606,7 @@ export function WholeChildSnapshot() {
                     />
                   </g>
 
-                  {/* Caseworker Mobile Phone with Offline-to-Cloud Sync Pulse */}
+                  {/* Field Worker Mobile Phone with Offline-to-Cloud Sync Pulse */}
                   <g transform="translate(265, 120)">
                     {/* Smartphone silhouette */}
                     <rect x="10" y="20" width="40" height="70" rx="8" fill="#1E293B" stroke="#64748B" strokeWidth="2" />
@@ -720,8 +720,8 @@ export function WholeChildSnapshot() {
           <div className="p-5 sm:p-6 rounded-2xl bg-[#EDE4D4] border border-[#D2BFA8] flex items-start gap-3.5 text-xs sm:text-sm text-slate-800 font-medium shadow-xs">
             <HeartHandshake className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5" />
             <p>
-              <strong className="text-slate-900 font-bold">Field Dignity Directive:</strong> The Child Nutrition &amp; Support PWA serves as a structured intake tool to assist
-              trained case managers. The platform does not make automated medical decisions or replace clinical judgment; it ensures 
+              <strong className="text-slate-900 font-bold">Field Dignity Directive:</strong> The Child Nutrition &amp; Support PWA serves as a structured field survey tool to assist
+              trained field workers. The platform does not make automated medical decisions or replace clinical judgment; it ensures 
               information is preserved accurately and made available for thoughtful human follow-up.
             </p>
           </div>

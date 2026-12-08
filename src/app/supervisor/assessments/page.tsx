@@ -19,7 +19,6 @@ import {
   School,
   HeartHandshake,
   Building2,
-  RefreshCw,
   AlertCircle,
   CheckCircle2,
   Globe,
@@ -36,8 +35,7 @@ import {
   Check,
   AlertTriangle,
   RotateCcw,
-  Users,
-  MapPin,
+  Sparkles,
 } from 'lucide-react';
 import { SupervisorTabNav } from '@/components/supervisor/SupervisorTabNav';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
@@ -68,8 +66,22 @@ import {
 import { ChildApprovalDrawer } from '@/components/evaluation/ChildApprovalDrawer';
 import {
   DocumentPreviewThumbnail,
-  DocumentModalBody,
+  DocumentViewerModal,
 } from '@/components/evaluation/DocumentPreviewThumbnail';
+import { BankDetailsEntryModal } from '@/components/sync/BankDetailsEntryModal';
+import { SubmissionViewModal } from '@/components/sync/SubmissionViewModal';
+import { CopilotDrawer } from '@/components/supervisor/copilot/CopilotDrawer';
+import {
+  countCohortCriticalAlerts,
+  applyGrantRangeToRows,
+} from '@/features/copilot/copilotTools';
+import type {
+  CopilotEngineStatus,
+  CopilotFilterPatch,
+  CopilotRefChip,
+} from '@/features/copilot/copilotTypes';
+import { notifySubmissionStatusChanged } from '@/lib/client/submissionSyncChannel';
+import { broadcastRealtimeUpdate } from '@/hooks/useSmartRealtimeRefresh';
 
 type BeneficiaryRow = SupervisorBeneficiaryRow;
 
@@ -88,12 +100,21 @@ export default function SupervisorAssessmentsPage() {
   const router = useRouter();
   const { isUnlocked, isLoaded, user } = useEvaluationAccess();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
-  const [hasMounted, setHasMounted] = useState(false);
   const canApprove = user?.role === 'ADMIN' || user?.role === 'LEADERSHIP';
+  const canEditBankDetails = Boolean(
+    user?.isVerified &&
+      (user.role === 'ADMIN' ||
+        user.role === 'LEADERSHIP' ||
+        (user.role === 'STATE_REVIEWER' && user.canEdit !== false))
+  );
+  const [bankModalTarget, setBankModalTarget] = useState<{
+    id: string;
+    submissionId: string;
+    childName: string;
+    revisionNumber: number;
+    rawRecord?: any;
+  } | null>(null);
 
-  useEffect(() => {
-    setHasMounted(true);
-  }, []);
   const {
     records: data,
     total,
@@ -110,7 +131,6 @@ export default function SupervisorAssessmentsPage() {
     fetchWithFilters,
     retry,
     setRecords: setData,
-    lastRefreshed,
   } = useSupervisorData({ enabled: isLoaded && isUnlocked });
 
   // Filter & Search State
@@ -119,10 +139,18 @@ export default function SupervisorAssessmentsPage() {
   const [columnFilters, setColumnFilters] = useState<LinelistColumnFilters>(INITIAL_COLUMN_FILTERS);
   const [sortState, setSortState] = useState<LinelistSortState | null>(null);
 
-  // Dedicated Worklist Tabs & Caseworker Filter
+  // Dedicated Worklist Tabs & Field Worker Filter
   const [worklistTab, setWorklistTab] = useState<'all' | 'bank_pending' | 'pending_approval' | 'intake_pending' | 'intake_complete'>('all');
   const [workerFilter, setWorkerFilter] = useState<string | null>(null);
   const [missingDocFilter, setMissingDocFilter] = useState<string | null>(null);
+
+  // Childcare Intelligence Copilot State
+  const [isCopilotOpen, setIsCopilotOpen] = useState(false);
+  const [copilotLayoutMode, setCopilotLayoutMode] = useState<'split' | 'expanded'>('split');
+  const [copilotEngineStatus, setCopilotEngineStatus] = useState<CopilotEngineStatus>('offline_deterministic');
+  const [aiFilterBannerLabel, setAiFilterBannerLabel] = useState<string | null>(null);
+  const [aiGrantFilter, setAiGrantFilter] = useState<{ min?: number | null; max?: number | null } | null>(null);
+  const [copilotInspectedRow, setCopilotInspectedRow] = useState<SupervisorBeneficiaryRow | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -131,7 +159,7 @@ export default function SupervisorAssessmentsPage() {
       if (w) setWorkerFilter(w);
       const md = sp.get('missingDoc');
       if (md) setMissingDocFilter(md);
-      const tab = sp.get('tab');
+      const tab = sp.get('worklist') || sp.get('tab');
       if (tab === 'bank_pending' || tab === 'pending_approval' || tab === 'intake_pending' || tab === 'intake_complete') {
         setWorklistTab(tab);
       }
@@ -176,9 +204,12 @@ export default function SupervisorAssessmentsPage() {
     status: BeneficiaryDocumentStatus;
   } | null>(null);
   const [expandedDocPreview, setExpandedDocPreview] = useState<{
+    id: string;
+    docType: string;
     title: string;
     url: string;
   } | null>(null);
+  const [modalDocRefreshToken, setModalDocRefreshToken] = useState(0);
 
   // Feedback Notification Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -200,23 +231,36 @@ export default function SupervisorAssessmentsPage() {
     setCurrentPage(1);
   }, [debouncedSearchTerm, columnFilters]);
 
-  // Escape key handler for document modal and confirmation modals
+  // Keyboard shortcuts: Cmd/Ctrl+K toggles Intelligence Copilot; Escape closes modals cleanly
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCopilotOpen((prev) => !prev);
+        return;
+      }
       if (e.key === 'Escape') {
+        if (copilotInspectedRow) {
+          setCopilotInspectedRow(null);
+          return;
+        }
         if (expandedDocPreview) {
           setExpandedDocPreview(null);
           return;
         }
-        setActiveDocModal(null);
-        setDeleteConfirmTarget(null);
+        if (activeDocModal || deleteConfirmTarget) {
+          setActiveDocModal(null);
+          setDeleteConfirmTarget(null);
+          return;
+        }
+        if (isCopilotOpen) {
+          setIsCopilotOpen(false);
+        }
       }
     };
-    if (activeDocModal || deleteConfirmTarget || expandedDocPreview) {
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
-    }
-  }, [activeDocModal, deleteConfirmTarget, expandedDocPreview]);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeDocModal, copilotInspectedRow, deleteConfirmTarget, expandedDocPreview, isCopilotOpen]);
 
   // 1. Authorized scope filtering: Strictly ensure records never cross geographic clearance
   const authorizedRecords = useMemo(() => {
@@ -330,10 +374,13 @@ export default function SupervisorAssessmentsPage() {
     return subset;
   }, [currentChildRecords, workerFilter, worklistTab, missingDocFilter]);
 
-  // 2. Filtered dataset combining global search and multi-select column filters
+  // 2. Filtered dataset combining global search, multi-select column filters, and optional AI grant filter
   const filteredData = useMemo(() => {
-    return filterBeneficiaryRows(worklistFilteredRecords, columnFilters, debouncedSearchTerm, user);
-  }, [worklistFilteredRecords, columnFilters, debouncedSearchTerm, user]);
+    const baseFiltered = filterBeneficiaryRows(worklistFilteredRecords, columnFilters, debouncedSearchTerm, user);
+    return applyGrantRangeToRows(baseFiltered, aiGrantFilter?.min, aiGrantFilter?.max);
+  }, [worklistFilteredRecords, columnFilters, debouncedSearchTerm, user, aiGrantFilter]);
+
+  const copilotAlertStats = useMemo(() => countCohortCriticalAlerts(filteredData), [filteredData]);
 
   // 3. Stable tie-break sorted dataset
   const sortedData = useMemo(() => {
@@ -369,23 +416,34 @@ export default function SupervisorAssessmentsPage() {
       passbookProof: 'Bank Passbook Front Page',
     };
 
+    const DOCUMENT_INTAKE_KEYS = new Set([
+      'aadhaarCardPhoto',
+      'childPhoto',
+      'caregiverSignature',
+      'feeReceiptPhoto',
+      'marksheetPhoto',
+    ]);
+
     return paginatedRows.map((row) => {
       const stages = deriveSubmissionStages(row.rawRecord || row);
       const isApproved = row.isApproved;
-      const hasIntakeGap =
-        stages.intakeCompleteness === 'incomplete' ||
-        stages.intakeCompleteness === 'pending_review' ||
-        stages.intakeCompleteness === 'partial';
+      const missingIntakeDocKeys = (stages.missingIntakeFields || []).filter((f) =>
+        DOCUMENT_INTAKE_KEYS.has(f)
+      );
+      const hasDocGap =
+        missingIntakeDocKeys.length > 0 ||
+        (stages.pendingReviewDocs?.length || 0) > 0 ||
+        (row.documentStatus ? !row.documentStatus.isComplete : false);
 
       let docsStatus: 'intake_pending' | 'bank_pending' | 'complete' = 'intake_pending';
       if (isApproved && stages.bankWorkflow === 'pending') {
         docsStatus = 'bank_pending';
-      } else if (!hasIntakeGap && (!isApproved || stages.bankWorkflow === 'complete')) {
+      } else if (!hasDocGap && (!isApproved || stages.bankWorkflow === 'complete')) {
         docsStatus = 'complete';
       }
 
       const missingReasons: string[] = [];
-      for (const f of stages.missingIntakeFields || []) {
+      for (const f of missingIntakeDocKeys) {
         const label = fieldLabelMap[f] || f;
         if (!missingReasons.includes(label)) missingReasons.push(label);
       }
@@ -404,7 +462,7 @@ export default function SupervisorAssessmentsPage() {
         id: row.id,
         displayCode: row.artNumber,
         childName: row.childName,
-        workerName: row.submittedBy || row.interviewerName || row.srName || 'Caseworker',
+        workerName: row.submittedBy || row.interviewerName || row.srName || 'Field Worker',
         ageText: row.age !== null && row.age !== undefined ? `${row.age} yrs` : '—',
         sexText: row.gender || '—',
         district: row.district || '—',
@@ -580,9 +638,72 @@ export default function SupervisorAssessmentsPage() {
     setWorkerFilter(null);
     setMissingDocFilter(null);
     setWorklistTab('all');
+    setAiFilterBannerLabel(null);
+    setAiGrantFilter(null);
     setSortState(null);
     setCurrentPage(1);
   }, []);
+
+  const handleApplyCopilotFilters = useCallback(
+    (patch: CopilotFilterPatch) => {
+      const hasPatchValues =
+        Boolean(patch.columnFilters && Object.keys(patch.columnFilters).length > 0) ||
+        Boolean(patch.worklistTab && patch.worklistTab !== 'all') ||
+        patch.missingDocFilter !== undefined ||
+        Boolean(patch.searchTerm) ||
+        patch.grantMinInr != null ||
+        patch.grantMaxInr != null;
+
+      if (!hasPatchValues) {
+        resetFilters();
+        setToastMessage('Reset AI filters — showing full authorized view.');
+        setTimeout(() => setToastMessage(null), 3000);
+        return;
+      }
+
+      if (patch.columnFilters) {
+        setColumnFilters({
+          ...INITIAL_COLUMN_FILTERS,
+          ...patch.columnFilters,
+        });
+      }
+      if (patch.worklistTab) {
+        setWorklistTab(patch.worklistTab);
+      }
+      if (patch.missingDocFilter !== undefined) {
+        setMissingDocFilter(patch.missingDocFilter);
+      }
+      if (patch.searchTerm !== undefined) {
+        setSearchTerm(patch.searchTerm);
+        setDebouncedSearchTerm(patch.searchTerm);
+      }
+      if (patch.grantMinInr !== undefined || patch.grantMaxInr !== undefined) {
+        setAiGrantFilter({ min: patch.grantMinInr ?? null, max: patch.grantMaxInr ?? null });
+      } else {
+        setAiGrantFilter(null);
+      }
+      setAiFilterBannerLabel(patch.summaryLabel || 'AI Cohort Filter');
+      setCurrentPage(1);
+      setToastMessage(`Applied AI filter: ${patch.summaryLabel}`);
+      setTimeout(() => setToastMessage(null), 3200);
+    },
+    [resetFilters]
+  );
+
+  const handleInspectCopilotRefChip = useCallback(
+    (chip: CopilotRefChip) => {
+      const match =
+        authorizedRecords.find((r) => r.id === chip.id || r.remoteSubmissionId === chip.id) ||
+        authorizedRecords.find((r) => r.artNumber === chip.artNumber);
+      if (match) {
+        setCopilotInspectedRow(match);
+      } else {
+        setToastMessage(`Record ${chip.artNumber} is not present in the currently loaded cohort.`);
+        setTimeout(() => setToastMessage(null), 3000);
+      }
+    },
+    [authorizedRecords]
+  );
 
   // Determine active filter count across all columns & search
   const activeFilterList = useMemo(() => {
@@ -596,12 +717,21 @@ export default function SupervisorAssessmentsPage() {
     if (missingDocFilter) {
       list.push({ key: 'missingDoc', label: `Missing Doc: ${missingDocFilter.toUpperCase()}`, count: 1 });
     }
+    if (aiGrantFilter && (aiGrantFilter.min != null || aiGrantFilter.max != null)) {
+      const rangeText =
+        aiGrantFilter.min != null && aiGrantFilter.max != null
+          ? `Grant: ₹${aiGrantFilter.min.toLocaleString('en-IN')}–₹${aiGrantFilter.max.toLocaleString('en-IN')}`
+          : aiGrantFilter.min != null
+          ? `Grant > ₹${aiGrantFilter.min.toLocaleString('en-IN')}`
+          : `Grant < ₹${aiGrantFilter.max?.toLocaleString('en-IN')}`;
+      list.push({ key: 'aiGrant', label: rangeText, count: 1 });
+    }
     if (worklistTab !== 'all') {
       const tabLabels: Record<string, string> = {
         bank_pending: 'Worklist: Approved — Bank Pending',
         pending_approval: 'Worklist: Pending Review',
-        intake_pending: 'Worklist: Intake Docs Pending',
-        intake_complete: 'Worklist: Intake Complete',
+        intake_pending: 'Worklist: Docs Pending',
+        intake_complete: 'Worklist: Docs Complete',
       };
       list.push({ key: 'worklist', label: tabLabels[worklistTab] || worklistTab, count: 1 });
     }
@@ -632,7 +762,7 @@ export default function SupervisorAssessmentsPage() {
       }
     }
     return list;
-  }, [searchTerm, workerFilter, missingDocFilter, worklistTab, columnFilters]);
+  }, [searchTerm, workerFilter, missingDocFilter, aiGrantFilter, worklistTab, columnFilters]);
 
   const hasActiveFilters = activeFilterList.length > 0;
 
@@ -644,6 +774,9 @@ export default function SupervisorAssessmentsPage() {
       setWorkerFilter(null);
     } else if (key === 'missingDoc') {
       setMissingDocFilter(null);
+    } else if (key === 'aiGrant') {
+      setAiGrantFilter(null);
+      setAiFilterBannerLabel(null);
     } else if (key === 'worklist') {
       setWorklistTab('all');
     } else {
@@ -673,7 +806,7 @@ export default function SupervisorAssessmentsPage() {
       'Grant Amount (INR)',
       'Documents Status',
       'Pending Documents',
-      'Intake Completeness',
+      'Document Completeness',
       'Approval Status',
       'Bank Workflow State',
     ];
@@ -761,6 +894,10 @@ export default function SupervisorAssessmentsPage() {
             ? `Survey for ${row.childName} Approved and saved to central records!`
             : `Survey for ${row.childName} marked as Pending.`
         );
+        if (nextApproved) {
+          notifySubmissionStatusChanged('child_approved');
+        }
+        broadcastRealtimeUpdate('child_nutrition:record_synced');
         setTimeout(() => setToastMessage(null), 3500);
       } else if (res.status === 409) {
         alert(
@@ -802,6 +939,8 @@ export default function SupervisorAssessmentsPage() {
 
       if (res.ok) {
         setData((prev) => prev.filter((r) => r.id !== id));
+        broadcastRealtimeUpdate('child_nutrition:submission_deleted');
+        void refresh();
         setToastMessage(`Record for ${name} permanently deleted.`);
         setTimeout(() => setToastMessage(null), 3500);
       } else if (res.status === 401) {
@@ -856,7 +995,7 @@ export default function SupervisorAssessmentsPage() {
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed">
               {isFieldWorker
-                ? 'Staff Access is permanently restricted to approved State Team reviewers and Administration. Field caseworkers cannot access review dashboards or beneficiary lists.'
+                ? 'Staff Access is permanently restricted to approved State Team reviewers and Administration. Field workers cannot access review dashboards or beneficiary lists.'
                 : 'Beneficiary evaluation records are restricted to authenticated personnel with authorized state and district scope.'}
             </p>
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2">
@@ -910,165 +1049,7 @@ export default function SupervisorAssessmentsPage() {
         )}
 
         {/* Supervisor Tab Navigation */}
-        <SupervisorTabNav
-          rightAction={
-            <div className="flex items-center space-x-2">
-              {hasMounted && lastRefreshed && (
-                <span className="text-[11px] text-slate-400 hidden sm:inline font-mono">
-                  Updated: {lastRefreshed.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}
-                </span>
-              )}
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={refresh}
-                className="h-9 px-3.5 text-xs font-semibold text-[#093282] bg-sky-50/80 hover:bg-sky-100 border border-sky-200 rounded-full cursor-pointer transition-colors"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 mr-1.5 text-[#155AD1] ${effectiveLoading ? 'animate-spin' : ''}`}
-                />
-                <span>Refresh</span>
-              </Button>
-            </div>
-          }
-        />
-
-        {/* State Team / Leadership Scope & Programme Overview Banner (Authority Cosmic Royal Blue) */}
-        <div
-          className="relative mb-5 overflow-hidden rounded-3xl p-5 sm:p-6 text-white shadow-[0_16px_36px_-12px_rgba(7,43,124,0.35)] space-y-4"
-          style={{
-            background: 'linear-gradient(135deg, #07225E 0%, #0F3E9E 58%, #1E5CC7 100%)',
-          }}
-        >
-          {/* Subtle Star Sparkles Overlay */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 pointer-events-none opacity-40"
-            style={{
-              backgroundImage: `radial-gradient(1.5px 1.5px at 20px 30px, #ffffff, transparent),
-                                radial-gradient(1px 1px at 80px 60px, rgba(255,255,255,0.7), transparent),
-                                radial-gradient(1.5px 1.5px at 160px 25px, #ffffff, transparent),
-                                radial-gradient(1px 1px at 240px 75px, rgba(255,255,255,0.6), transparent),
-                                radial-gradient(2px 2px at 340px 40px, rgba(255,255,255,0.9), transparent),
-                                radial-gradient(1px 1px at 450px 85px, rgba(255,255,255,0.7), transparent),
-                                radial-gradient(1.5px 1.5px at 560px 30px, #ffffff, transparent),
-                                radial-gradient(1px 1px at 700px 65px, rgba(255,255,255,0.8), transparent),
-                                radial-gradient(2px 2px at 840px 45px, rgba(255,255,255,0.9), transparent)`,
-              backgroundRepeat: 'repeat',
-              backgroundSize: '400px 100px',
-            }}
-          />
-
-          <div className="relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div>
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/15 border border-white/20 rounded-full text-xs font-semibold text-sky-100 mb-1 backdrop-blur-xs">
-                <MapPin className="w-3.5 h-3.5 text-sky-200" />
-                <span>
-                  {user?.role === 'STATE_REVIEWER'
-                    ? `State Reviewer Workspace: ${user.allowedStates?.filter((s) => s !== '*').join(', ') || 'State'}`
-                    : user?.role === 'LEADERSHIP'
-                    ? 'National Administration Workspace: All States'
-                    : 'System Administration Workspace'}
-                </span>
-              </div>
-              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
-                Submitted Surveys &amp; Beneficiary Linelist
-              </h2>
-              <p className="text-xs text-sky-100/90 mt-0.5 max-w-2xl">
-                All successfully submitted assessments across all field caseworkers. Track approvals, intake completeness, and post-approval bank documents.
-              </p>
-            </div>
-            <div className="relative z-10 flex items-center gap-2 self-start sm:self-auto">
-              <Link href="/supervisor/field-workers">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="bg-white/16 hover:bg-white/24 text-white border border-white/25 text-xs rounded-full flex items-center gap-1.5 font-semibold cursor-pointer shadow-xs transition-all backdrop-blur-xs"
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>Field Workers Directory</span>
-                </Button>
-              </Link>
-            </div>
-          </div>
-
-          <div className="relative z-10 grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-1">
-            <div
-              onClick={() => setWorklistTab('all')}
-              className={`p-3 rounded-2xl border transition-all cursor-pointer backdrop-blur-xs ${
-                worklistTab === 'all'
-                  ? 'bg-white/25 border-white/50 shadow-xs ring-1 ring-white/40'
-                  : 'bg-white/12 hover:bg-white/18 border-white/20'
-              }`}
-            >
-              <div className="text-sky-200 text-[11px] font-semibold">Total Submitted Surveys</div>
-              <div className="text-xl sm:text-2xl font-extrabold text-white mt-0.5">
-                {worklistCounts.all}
-              </div>
-              <div className="text-[10px] text-sky-200/70 mt-0.5">All field workers combined</div>
-            </div>
-
-            <div
-              onClick={() => setWorklistTab('pending_approval')}
-              className={`p-3 rounded-2xl border transition-all cursor-pointer backdrop-blur-xs ${
-                worklistTab === 'pending_approval'
-                  ? 'bg-amber-400/30 border-amber-300/60 shadow-xs ring-1 ring-amber-300/50'
-                  : 'bg-white/12 hover:bg-white/18 border-white/20'
-              }`}
-            >
-              <div className="text-amber-200 text-[11px] font-semibold">Pending Review / Decision</div>
-              <div className="text-xl sm:text-2xl font-extrabold text-white mt-0.5">
-                {worklistCounts.pendingApproval}
-              </div>
-              <div className="text-[10px] text-amber-200/80 mt-0.5">Awaiting administration grant decision</div>
-            </div>
-
-            <div
-              onClick={() => setWorklistTab('bank_pending')}
-              className={`p-3 rounded-2xl border transition-all cursor-pointer backdrop-blur-xs ${
-                worklistTab === 'bank_pending'
-                  ? 'bg-sky-400/30 border-sky-300/60 shadow-xs ring-1 ring-sky-300/50'
-                  : 'bg-white/12 hover:bg-white/18 border-white/20'
-              }`}
-            >
-              <div className="text-sky-200 text-[11px] font-semibold">Approved — Bank Pending</div>
-              <div className="text-xl sm:text-2xl font-extrabold text-amber-300 mt-0.5">
-                {worklistCounts.bankPending}
-              </div>
-              <div className="text-[10px] text-sky-200/80 mt-0.5">Post-approval KYC needed</div>
-            </div>
-
-            <div
-              onClick={() => setWorklistTab('intake_pending')}
-              className={`p-3 rounded-2xl border transition-all cursor-pointer backdrop-blur-xs ${
-                worklistTab === 'intake_pending'
-                  ? 'bg-rose-500/30 border-rose-300/60 shadow-xs ring-1 ring-rose-300/50'
-                  : 'bg-white/12 hover:bg-white/18 border-white/20'
-              }`}
-            >
-              <div className="text-rose-200 text-[11px] font-semibold">Intake Docs Pending</div>
-              <div className="text-xl sm:text-2xl font-extrabold text-white mt-0.5">
-                {worklistCounts.intakePending}
-              </div>
-              <div className="text-[10px] text-rose-200/80 mt-0.5">Missing passbook/Aadhaar/photo</div>
-            </div>
-
-            <div
-              onClick={() => setWorklistTab('intake_complete')}
-              className={`p-3 rounded-2xl border transition-all cursor-pointer col-span-2 sm:col-span-1 backdrop-blur-xs ${
-                worklistTab === 'intake_complete'
-                  ? 'bg-emerald-500/30 border-emerald-300/60 shadow-xs ring-1 ring-emerald-300/50'
-                  : 'bg-white/12 hover:bg-white/18 border-white/20'
-              }`}
-            >
-              <div className="text-emerald-200 text-[11px] font-semibold">Intake Complete</div>
-              <div className="text-xl sm:text-2xl font-extrabold text-emerald-300 mt-0.5">
-                {worklistCounts.intakeComplete}
-              </div>
-              <div className="text-[10px] text-emerald-200/80 mt-0.5">Approved &amp; all KYC verified</div>
-            </div>
-          </div>
-        </div>
+        <SupervisorTabNav />
 
         {/* Unauthorized State Banner */}
         {isUnauthorized && (
@@ -1137,15 +1118,6 @@ export default function SupervisorAssessmentsPage() {
               >
                 Retry Connection
               </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={refresh}
-                className="text-xs bg-rose-700 hover:bg-rose-800 text-white"
-              >
-                <RefreshCw className="w-3.5 h-3.5 mr-1" />
-                Refresh
-              </Button>
             </div>
           </div>
         )}
@@ -1182,7 +1154,7 @@ export default function SupervisorAssessmentsPage() {
           </div>
         )}
 
-        {/* Dedicated Worklist Tabs for Post-Approval and Intake Tracking */}
+        {/* Dedicated Worklist Tabs for Post-Approval and Document Tracking */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-3 no-scrollbar text-xs">
           <button
             type="button"
@@ -1251,7 +1223,7 @@ export default function SupervisorAssessmentsPage() {
                 : 'bg-white text-rose-800 hover:bg-rose-50 border border-rose-200'
             }`}
           >
-            <span>Intake Docs Pending</span>
+            <span>Docs Pending</span>
             <span
               className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
                 worklistTab === 'intake_pending' ? 'bg-rose-800 text-rose-100' : 'bg-rose-100 text-rose-800'
@@ -1271,7 +1243,7 @@ export default function SupervisorAssessmentsPage() {
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Intake Complete</span>
+            <span>Docs Complete</span>
             <span
               className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
                 worklistTab === 'intake_complete' ? 'bg-emerald-800 text-emerald-100' : 'bg-emerald-100 text-emerald-800'
@@ -1307,8 +1279,61 @@ export default function SupervisorAssessmentsPage() {
               )}
             </div>
 
-            {/* Action Buttons: Open GIS & Export CSV */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            {/* Action Buttons: Ask AI Copilot, Open GIS & Export CSV */}
+            <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+              <button
+                type="button"
+                data-testid="ask-ai-trigger"
+                onClick={() => setIsCopilotOpen((prev) => !prev)}
+                className={`group relative h-10 px-3.5 sm:px-4 text-xs font-bold rounded-full border shadow-xs flex items-center justify-center gap-2 transition-all cursor-pointer shrink-0 ${
+                  isCopilotOpen
+                    ? 'border-indigo-500 bg-gradient-to-r from-indigo-600 to-sky-600 text-white'
+                    : 'border-indigo-200 bg-white hover:border-indigo-400 hover:bg-gradient-to-r hover:from-indigo-50 hover:to-sky-50 text-indigo-950'
+                }`}
+                title="Open Childcare Intelligence Copilot (⌘K / Ctrl+K)"
+                aria-expanded={isCopilotOpen}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full shrink-0 ${
+                    copilotEngineStatus === 'offline_deterministic'
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
+                  }`}
+                  title={
+                    copilotEngineStatus === 'offline_deterministic'
+                      ? 'Offline Deterministic Mode'
+                      : 'Air-Gapped Local AI Online'
+                  }
+                />
+                <Sparkles
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform group-hover:scale-110 ${
+                    isCopilotOpen ? 'text-white' : 'text-indigo-600'
+                  }`}
+                />
+                <span>Ask AI</span>
+                {copilotAlertStats.totalAlerts > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] font-extrabold rounded-full ${
+                      isCopilotOpen
+                        ? 'bg-white/20 text-white'
+                        : 'bg-rose-100 text-rose-700 border border-rose-200'
+                    }`}
+                    title={`${copilotAlertStats.totalAlerts} clinical or documentation alerts in active view`}
+                  >
+                    {copilotAlertStats.totalAlerts}
+                  </span>
+                )}
+                <kbd
+                  className={`hidden xl:inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold rounded border ${
+                    isCopilotOpen
+                      ? 'bg-white/15 border-white/30 text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-500'
+                  }`}
+                >
+                  ⌘K
+                </kbd>
+              </button>
+
               <Link href="/supervisor/gis" className="flex-1 sm:flex-initial">
                 <Button
                   variant="secondary"
@@ -1459,15 +1484,52 @@ export default function SupervisorAssessmentsPage() {
           </div>
         </div>
 
-        {/* Beneficiary Linelist 8-Column Table & Responsive Mobile Stack (Zero Horizontal Overflow, No Clinical Clutter) */}
-        <div className="space-y-4">
+        {/* AI Filter Active Banner */}
+        {aiFilterBannerLabel && (
+          <div
+            data-testid="ai-filter-banner"
+            className="mb-4 px-4 py-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-center gap-2 text-indigo-950 font-semibold min-w-0">
+              <Sparkles className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span className="truncate">
+                AI Filter Active: <strong>{aiFilterBannerLabel}</strong> ({filteredData.length} matching records)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-indigo-300 text-indigo-900 font-bold hover:bg-indigo-100 transition-colors cursor-pointer shrink-0"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Reset AI Filters</span>
+            </button>
+          </div>
+        )}
+
+        {/* Beneficiary Linelist 8-Column Table & Split-Pane Intelligence Copilot */}
+        <div className={isCopilotOpen && copilotLayoutMode === 'split' ? 'lg:flex lg:items-start lg:gap-4' : ''}>
+        <div className="flex-1 min-w-0 space-y-4">
           <EvaluationLinelistTable
             rows={evaluationRows}
             isLoading={effectiveLoading}
             canApprove={canApprove}
+            canEditBankDetails={canEditBankDetails}
             onOpenApprovalModal={(row) => {
               setSelectedDrawerRow(row);
               setIsDrawerOpen(true);
+            }}
+            onOpenBankModal={(row) => {
+              const fullRow =
+                sortedData.find((r) => r.id === row.id) ||
+                data.find((r) => r.id === row.id);
+              setBankModalTarget({
+                id: fullRow?.id || row.id,
+                submissionId: fullRow?.id || row.id,
+                childName: row.childName,
+                revisionNumber: fullRow?.version || 1,
+                rawRecord: fullRow?.rawRecord || fullRow,
+              });
             }}
             onViewRecord={(row) => {
               router.push(`/assessment/record/${row.id}`);
@@ -1550,9 +1612,43 @@ export default function SupervisorAssessmentsPage() {
             </div>
           )}
         </div>
+        {isCopilotOpen && (
+          <CopilotDrawer
+            isOpen={isCopilotOpen}
+            layoutMode={copilotLayoutMode}
+            onToggleLayoutMode={() =>
+              setCopilotLayoutMode((m) => (m === 'split' ? 'expanded' : 'split'))
+            }
+            onClose={() => setIsCopilotOpen(false)}
+            authorizedRows={currentChildRecords}
+            filteredRows={filteredData}
+            user={user}
+            activeFiltersSummary={{
+              searchTerm: debouncedSearchTerm,
+              worklistTab,
+              missingDocFilter,
+              grantMinInr: aiGrantFilter?.min ?? null,
+              grantMaxInr: aiGrantFilter?.max ?? null,
+              columnFilters,
+            }}
+            engineStatus={copilotEngineStatus}
+            onEngineStatusChange={setCopilotEngineStatus}
+            onApplyFilters={handleApplyCopilotFilters}
+            onInspectRefChip={handleInspectCopilotRefChip}
+            onToast={(msg) => {
+              setToastMessage(msg);
+              setTimeout(() => setToastMessage(null), 3500);
+            }}
+          />
+        )}
+        </div>
 
         {/* Document Verification Status Modal */}
-        {activeDocModal && (
+        {activeDocModal && (() => {
+          const liveDocRow = data.find((r) => r.id === activeDocModal.id);
+          const effectiveDocStatus = liveDocRow?.documentStatus || activeDocModal.status;
+          const modalRefreshToken = `${liveDocRow?.version || 1}:${liveDocRow?.updatedAt || ''}:${modalDocRefreshToken}`;
+          return (
           <div
             className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
             onClick={() => setActiveDocModal(null)}
@@ -1594,27 +1690,27 @@ export default function SupervisorAssessmentsPage() {
                   <span className="text-slate-600">Verification Progress</span>
                   <span
                     className={
-                      activeDocModal.status.isComplete
+                      effectiveDocStatus.isComplete
                         ? 'text-emerald-700 font-bold'
                         : 'text-amber-700 font-bold'
                     }
                   >
-                    {activeDocModal.status.uploadedCount} of {activeDocModal.status.totalRequired} Uploaded
+                    {effectiveDocStatus.uploadedCount} of {effectiveDocStatus.totalRequired} Uploaded
                   </span>
                 </div>
                 <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
                   <div
                     className={`h-2 rounded-full transition-all duration-500 ${
-                      activeDocModal.status.isComplete
+                      effectiveDocStatus.isComplete
                         ? 'bg-emerald-500'
                         : 'bg-gradient-to-r from-amber-400 to-amber-500'
                     }`}
                     style={{
                       width: `${
-                        activeDocModal.status.totalRequired > 0
+                        effectiveDocStatus.totalRequired > 0
                           ? Math.round(
-                              (activeDocModal.status.uploadedCount /
-                                activeDocModal.status.totalRequired) *
+                              (effectiveDocStatus.uploadedCount /
+                                effectiveDocStatus.totalRequired) *
                                 100
                             )
                           : 0
@@ -1628,15 +1724,15 @@ export default function SupervisorAssessmentsPage() {
               <div className="mt-4">
                 <h4 className="text-xs font-bold text-rose-700 uppercase tracking-wider mb-2 flex items-center space-x-1.5">
                   <AlertCircle className="h-3.5 w-3.5 text-rose-500" />
-                  <span>Pending Documents ({activeDocModal.status.pendingDocs.length})</span>
+                  <span>Pending Documents ({effectiveDocStatus.pendingDocs.length})</span>
                 </h4>
-                {activeDocModal.status.pendingDocs.length === 0 ? (
+                {effectiveDocStatus.pendingDocs.length === 0 ? (
                   <p className="text-xs text-emerald-600 font-medium py-1">
                     All required documents have been uploaded!
                   </p>
                 ) : (
                   <ul className="space-y-1.5">
-                    {activeDocModal.status.pendingDocs.map((doc, idx) => (
+                    {effectiveDocStatus.pendingDocs.map((doc, idx) => (
                       <li
                         key={idx}
                         className="flex items-center justify-between p-2.5 bg-rose-50/70 border border-rose-200/80 rounded-xl text-xs text-rose-900"
@@ -1652,14 +1748,14 @@ export default function SupervisorAssessmentsPage() {
               </div>
 
               {/* Uploaded Documents List with Visual Preview */}
-              {activeDocModal.status.uploadedDocs.length > 0 && (
+              {effectiveDocStatus.uploadedDocs.length > 0 && (
                 <div className="mt-4">
                   <h4 className="text-xs font-bold text-emerald-700 uppercase tracking-wider mb-2 flex items-center space-x-1.5">
                     <FileCheck className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Uploaded Documents &amp; Previews ({activeDocModal.status.uploadedDocs.length})</span>
+                    <span>Uploaded Documents &amp; Previews ({effectiveDocStatus.uploadedDocs.length})</span>
                   </h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                    {activeDocModal.status.uploadedDocs.map((doc, idx) => {
+                    {effectiveDocStatus.uploadedDocs.map((doc, idx) => {
                       const docType = getDocTypeParam(doc);
                       const assetUrl = `/api/submissions/${encodeURIComponent(activeDocModal.id)}/asset?docType=${docType}`;
                       return (
@@ -1679,26 +1775,31 @@ export default function SupervisorAssessmentsPage() {
                             title={doc}
                             assetUrl={assetUrl}
                             heightClass="h-28"
-                            onPreview={() => setExpandedDocPreview({ title: doc, url: assetUrl })}
+                            refreshToken={modalRefreshToken}
+                            onPreview={() =>
+                              setExpandedDocPreview({
+                                id: activeDocModal.id,
+                                docType,
+                                title: doc,
+                                url: assetUrl,
+                              })
+                            }
                           />
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setExpandedDocPreview({ title: doc, url: assetUrl })}
-                              className="inline-flex items-center justify-center space-x-1 text-[11px] font-bold text-[#093282] hover:text-[#07225E] bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg py-1 transition-colors cursor-pointer"
-                            >
-                              <Eye className="h-3 w-3" />
-                              <span>Preview</span>
-                            </button>
-                            <a
-                              href={assetUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center justify-center space-x-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg py-1 transition-colors"
-                            >
-                              <span>Open</span>
-                            </a>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedDocPreview({
+                                id: activeDocModal.id,
+                                docType,
+                                title: doc,
+                                url: assetUrl,
+                              })
+                            }
+                            className="inline-flex items-center justify-center space-x-1 text-[11px] font-bold text-[#093282] hover:text-[#07225E] bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg py-1.5 transition-colors cursor-pointer min-h-[36px]"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>View &amp; Download</span>
+                          </button>
                         </div>
                       );
                     })}
@@ -1728,37 +1829,80 @@ export default function SupervisorAssessmentsPage() {
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
-        {/* Enlarged Document Preview Modal from Status Dialog */}
+        {/* Enlarged Document Preview Modal from Status Dialog (Download + Pencil Replace) */}
         {expandedDocPreview && (
-          <div
-            className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
-            role="dialog"
-            aria-modal="true"
-            aria-label={expandedDocPreview.title}
-            onClick={() => setExpandedDocPreview(null)}
-          >
-            <div
-              className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-2xl border border-slate-200 space-y-3"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <h3 className="text-sm font-bold text-slate-900">{expandedDocPreview.title}</h3>
-                <button
-                  type="button"
-                  onClick={() => setExpandedDocPreview(null)}
-                  className="p-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-                  aria-label="Close preview"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-              <div className="max-h-[70vh] overflow-auto flex items-center justify-center bg-slate-50 rounded-xl p-2 border border-slate-100 min-h-[220px]">
-                <DocumentModalBody title={expandedDocPreview.title} url={expandedDocPreview.url} />
-              </div>
-            </div>
-          </div>
+          <DocumentViewerModal
+            isOpen={true}
+            title={expandedDocPreview.title}
+            url={expandedDocPreview.url}
+            canEdit={(() => {
+              if (!user?.isVerified) return false;
+              const match = sortedData.find((r) => r.id === expandedDocPreview.id);
+              const approved = Boolean(match?.isApproved);
+              if (user.role === 'ADMIN' || user.role === 'LEADERSHIP') return true;
+              if (user.role === 'STATE_REVIEWER') {
+                return !approved && user.canEdit !== false;
+              }
+              return false;
+            })()}
+            onReplace={async (newDataUrl: string) => {
+              const match = sortedData.find((r) => r.id === expandedDocPreview.id);
+              const expectedRevision = match?.version || 1;
+              const res = await fetch(
+                `/api/submissions/${encodeURIComponent(expandedDocPreview.id)}/asset`,
+                {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    docType: expandedDocPreview.docType,
+                    fileData: newDataUrl,
+                    expectedRevision,
+                  }),
+                }
+              );
+              const resJson = await res.json().catch(() => ({}));
+              if (!res.ok || resJson.status === 'error' || resJson.status === 'conflict') {
+                throw new Error(resJson.message || `Document replacement failed (HTTP ${res.status}).`);
+              }
+              setModalDocRefreshToken((n) => n + 1);
+              setExpandedDocPreview((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      url: `/api/submissions/${encodeURIComponent(prev.id)}/asset?docType=${encodeURIComponent(prev.docType)}&t=${Date.now()}`,
+                    }
+                  : prev
+              );
+              broadcastRealtimeUpdate('child_nutrition:record_synced');
+              await refresh?.();
+            }}
+            onDelete={async () => {
+              const match = sortedData.find((r) => r.id === expandedDocPreview.id);
+              const expectedRevision = match?.version || 1;
+              const res = await fetch(
+                `/api/submissions/${encodeURIComponent(expandedDocPreview.id)}/asset?docType=${encodeURIComponent(expandedDocPreview.docType)}`,
+                {
+                  method: 'DELETE',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    docType: expandedDocPreview.docType,
+                    expectedRevision,
+                  }),
+                }
+              );
+              const resJson = await res.json().catch(() => ({}));
+              if (!res.ok || resJson.status === 'error' || resJson.status === 'conflict') {
+                throw new Error(resJson.message || `Document removal failed (HTTP ${res.status}).`);
+              }
+              setModalDocRefreshToken((n) => n + 1);
+              broadcastRealtimeUpdate('child_nutrition:record_synced');
+              await refresh?.();
+            }}
+            onClose={() => setExpandedDocPreview(null)}
+          />
         )}
 
         {/* High-Trust Child Approval Drawer for ADMIN and LEADERSHIP */}
@@ -1837,6 +1981,32 @@ export default function SupervisorAssessmentsPage() {
         isOpen={isLoginModalOpen}
         onClose={() => setIsLoginModalOpen(false)}
       />
+
+      <BankDetailsEntryModal
+        isOpen={Boolean(bankModalTarget)}
+        submission={bankModalTarget}
+        onClose={() => setBankModalTarget(null)}
+        onSuccess={async () => {
+          const savedName = bankModalTarget?.childName || 'beneficiary';
+          setBankModalTarget(null);
+          setToastMessage(`Bank details & passbook proof saved for ${savedName}.`);
+          setTimeout(() => setToastMessage(null), 3500);
+          await refresh();
+          broadcastRealtimeUpdate('child_nutrition:record_synced');
+        }}
+      />
+
+      {copilotInspectedRow && (
+        <SubmissionViewModal
+          item={copilotInspectedRow}
+          onClose={() => setCopilotInspectedRow(null)}
+          onEdit={() => {
+            const targetId = copilotInspectedRow.remoteSubmissionId || copilotInspectedRow.id;
+            setCopilotInspectedRow(null);
+            router.push(`/assessment/record/${encodeURIComponent(targetId)}/edit`);
+          }}
+        />
+      )}
     </AppShell>
   );
 }

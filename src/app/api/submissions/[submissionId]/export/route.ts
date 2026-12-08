@@ -5,7 +5,7 @@ import {
   evaluateRecordAccess,
   logSecurityEvent,
 } from '@/lib/server/authorisation';
-import { generateBeneficiaryPdfBuffer } from '@/lib/server/pdfExportService';
+import { generateBeneficiaryPdfBufferAsync } from '@/lib/server/pdfExportService';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -54,9 +54,11 @@ export async function GET(
       );
     }
 
-    // Fetch the record
-    const adapterRole = 'supervisor';
-    const result = await canonicalSubmissionAdapter.getSubmission(submissionId, adapterRole);
+    // Server-internal fetch preserving raw storage refs ONLY inside process for PDF embedding
+    const adapterRole = scope.role === 'FIELD_USER' ? 'caseworker' : 'supervisor';
+    const result = await canonicalSubmissionAdapter.getSubmission(submissionId, adapterRole, {
+      includeRawStorageRefs: true,
+    });
 
     if (result.status === 'error' || !result.data) {
       return NextResponse.json(
@@ -91,23 +93,66 @@ export async function GET(
       );
     }
 
-    // Log authorized export audit event
+    const maskContactPhone = scope.role !== 'FIELD_USER';
+    const exportTimestamp = new Date().toISOString();
+    const {
+      buffer: pdfBuffer,
+      mappedData,
+      attachments,
+      pageCount,
+    } = await generateBeneficiaryPdfBufferAsync(record, {
+      maskContactPhone,
+      exportTimestampIso: exportTimestamp,
+    });
+
+    const embeddedDocs = attachments
+      .filter((a) => a.kind === 'image' || a.kind === 'pdf')
+      .map((a) => `${a.slot}:${a.kind}`);
+    const failedDocs = attachments
+      .filter((a) => a.kind === 'error')
+      .map((a) => a.slot);
+
+    const safeFileToken = (
+      mappedData.beneficiaryId && mappedData.beneficiaryId !== '—'
+        ? mappedData.beneficiaryId
+        : submissionId
+    ).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    // Log authorized export audit event (in-memory structured security log + durable Firestore audit store)
     logSecurityEvent({
       actor: scope.userId,
       actorRole: scope.role,
       eventType: 'RECORD_EXPORTED',
       outcome: 'ALLOW',
       targetResource: submissionId,
-      details: `Official assessment PDF exported by ${scope.userId} (${scope.role})`,
+      details: `Official assessment PDF exported by ${scope.userId} (${scope.role}); pages=${pageCount}; embedded=${embeddedDocs.length}; failed=${failedDocs.length}`,
     });
 
-    const pdfBuffer = generateBeneficiaryPdfBuffer(record);
+    try {
+      await canonicalSubmissionAdapter.recordAuditEvent({
+        eventType: 'RECORD_EXPORTED',
+        submissionId,
+        uniqueId: mappedData.beneficiaryId !== '—' ? mappedData.beneficiaryId : submissionId,
+        actorId: scope.userId,
+        actorName: scope.name || scope.userId,
+        actorRole: scope.role,
+        timestamp: exportTimestamp,
+        requestId,
+        pageCount,
+        embeddedCount: embeddedDocs.length,
+        embeddedSlots: embeddedDocs,
+        failedCount: failedDocs.length,
+        failedSlots: failedDocs,
+      });
+    } catch (auditErr: any) {
+      console.warn('[EXPORT_ROUTE] Non-fatal durable audit log warning:', auditErr?.message || auditErr);
+    }
 
     return new NextResponse(new Uint8Array(pdfBuffer), {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="Alliance_Record_${encodeURIComponent(submissionId)}.pdf"`,
+        'Content-Disposition': `attachment; filename="Survey_Report_${encodeURIComponent(safeFileToken)}.pdf"`,
         ...EXPORT_NO_STORE_HEADERS,
         'X-Request-Id': requestId,
       },

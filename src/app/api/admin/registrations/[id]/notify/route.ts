@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveUserAccessScope, validateMutationOrigin, logSecurityEvent } from '@/lib/server/authorisation';
 import { getOnboardingStore } from '@/lib/server/onboardingStore';
 import { sendAdminPendingRegistrationEmail } from '@/lib/server/emailProvider';
+import { resolveAdminReviewAlertRecipient } from '@/lib/server/stateTeamAuthChallenge';
 
 export const dynamic = 'force-dynamic';
 
@@ -75,9 +76,12 @@ export async function POST(
     notesObj = { text: registration.notes };
   }
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://childcare-support-phase-3.vercel.app';
-  const reviewUrl = `${appUrl}/supervisor/registrations?id=${registration.id}`;
-  const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL || 'fsayyed@allianceindia.org';
+  const appUrl =
+    process.env.APP_BASE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    'https://childcare-support-phase-3.vercel.app';
+  const reviewUrl = `${appUrl.replace(/\/+$/, '')}/supervisor/registrations?id=${registration.id}`;
+  const adminEmail = resolveAdminReviewAlertRecipient(registration.workEmail);
   const applicantName = `${registration.firstName} ${registration.lastName}`.trim();
   const verifiedAtIso = registration.emailVerified
     ? new Date(registration.updatedAt || registration.createdAt).toISOString()

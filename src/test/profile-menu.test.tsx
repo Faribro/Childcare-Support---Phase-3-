@@ -46,7 +46,7 @@ describe('ProfileMenu Component', () => {
     expect(trigger).toBeInTheDocument();
   });
 
-  it('displays field caseworker details from localStorage', () => {
+  it('displays field worker details from localStorage', () => {
     localStorage.setItem(
       'field_user_profile',
       JSON.stringify({
@@ -65,7 +65,7 @@ describe('ProfileMenu Component', () => {
     fireEvent.click(trigger);
 
     expect(screen.getAllByText('Sunita Patil').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Field Caseworker/i)).toBeInTheDocument();
+    expect(screen.getByText(/Field Worker/i)).toBeInTheDocument();
     expect(screen.getByText(/Maharashtra/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Pune/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('+91 ******3210')).toBeInTheDocument();

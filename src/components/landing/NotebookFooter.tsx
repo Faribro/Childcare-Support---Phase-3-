@@ -63,7 +63,7 @@ export function NotebookFooter() {
           </div>
 
           <div className="font-medium">
-            Built with care for frontline caseworkers supporting vulnerable children across India.
+            Built with care for frontline field workers supporting vulnerable children across India.
           </div>
         </div>
       </div>

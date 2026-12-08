@@ -68,6 +68,18 @@ export default function GISDashboard() {
   const [liveSubmissions, setLiveSubmissions] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
+  // Initialize filters from URL search params (e.g. from Copilot "View Cohort on GIS Map")
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    const st = sp.get('state');
+    const dist = sp.get('district');
+    const cat = sp.get('category');
+    if (st) setSelectedState(st);
+    if (dist) setSelectedDistrict(dist);
+    if (cat) setActiveCategory(cat);
+  }, []);
+
   // Automatically request fullscreen on mount as requested
   useEffect(() => {
     try {

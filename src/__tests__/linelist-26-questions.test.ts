@@ -13,6 +13,7 @@ import {
 } from '../lib/validations/submissionSchema';
 import { normalizeSubmissionData } from '../lib/server/canonicalSubmissionAdapter';
 import { generateBeneficiaryPdfBuffer } from '../lib/server/pdfExportService';
+import { extractPdfRenderedText } from '../test/utils/pdfTextExtractor';
 
 describe('26-Question Linelist End-to-End Test Suite', () => {
   // 1. All 26 Questions Present and Traceable
@@ -337,7 +338,7 @@ describe('26-Question Linelist End-to-End Test Suite', () => {
     expect(normalized.educationExpenses?.remarks).toBe('Routine intake visit completed');
   });
 
-  it('generates a valid PDF buffer including representation for the 26 linelist fields', () => {
+  it('generates a valid PDF buffer including representation for the 26 linelist fields', async () => {
     const pdfBuffer = generateBeneficiaryPdfBuffer({
       id: 'BEN-2026-0042',
       uniqueId: 'BEN-2026-0042',
@@ -389,14 +390,14 @@ describe('26-Question Linelist End-to-End Test Suite', () => {
     expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
     expect(pdfBuffer.length).toBeGreaterThan(500);
 
-    const pdfString = pdfBuffer.toString('utf-8');
-    expect(pdfString.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdfBuffer.toString('latin1').startsWith('%PDF-1.')).toBe(true);
+    const { fullText: pdfString } = await extractPdfRenderedText(pdfBuffer);
     expect(pdfString).toContain('Aarav Sharma');
     expect(pdfString).toContain('0049281');
     expect(pdfString).toContain('Alliance India SR');
     expect(pdfString).toContain('Pune CBO SSR');
     expect(pdfString).toContain('TLD Pediatric');
-    expect(pdfString).toContain('680 cells/mm3');
+    expect(pdfString).toContain('680 cells/mm³');
     expect(pdfString).toContain('No acute malnutrition detected');
   });
 });

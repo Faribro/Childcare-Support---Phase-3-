@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Info,
   X,
+  Landmark,
 } from 'lucide-react';
 import { triggerHaptic } from '@/hooks/useMobileTouch';
 
@@ -42,14 +43,16 @@ interface EvaluationLinelistTableProps {
   rows: EvaluationBeneficiaryRow[];
   isLoading?: boolean;
   canApprove?: boolean;
+  canEditBankDetails?: boolean;
   onOpenApprovalModal: (row: EvaluationBeneficiaryRow) => void;
+  onOpenBankModal?: (row: EvaluationBeneficiaryRow) => void;
   onViewRecord: (row: EvaluationBeneficiaryRow) => void;
   onInspectDocs?: (row: EvaluationBeneficiaryRow) => void;
 }
 
 const DOC_BADGE_MAP = {
   intake_pending: {
-    label: 'Intake Pending',
+    label: 'Docs Pending',
     className: 'bg-amber-50 text-amber-800 border-amber-200',
     railColor: 'bg-amber-400',
   },
@@ -69,7 +72,9 @@ export function EvaluationLinelistTable({
   rows,
   isLoading = false,
   canApprove = true,
+  canEditBankDetails = false,
   onOpenApprovalModal,
+  onOpenBankModal,
   onViewRecord,
   onInspectDocs,
 }: EvaluationLinelistTableProps) {
@@ -97,19 +102,29 @@ export function EvaluationLinelistTable({
     };
   }, [openInfoRowId]);
 
+  const NON_DOCUMENT_LABELS = new Set([
+    'child name',
+    'date of birth',
+    'dob',
+    'gender',
+    'caregiver name',
+    'state',
+    'district',
+  ]);
+
   const getPendingReasonsList = (row: EvaluationBeneficiaryRow): string[] => {
     const items: string[] = [];
     for (const d of row.missingDocs || []) {
-      if (d && !items.includes(d)) items.push(d);
+      if (d && !NON_DOCUMENT_LABELS.has(d.toLowerCase()) && !items.includes(d)) items.push(d);
     }
     for (const r of row.missingReasons || []) {
-      if (r && !items.includes(r)) items.push(r);
+      if (r && !NON_DOCUMENT_LABELS.has(r.toLowerCase()) && !items.includes(r)) items.push(r);
     }
     if (items.length === 0) {
       if (row.docsStatus === 'bank_pending') {
         items.push('Bank account or passbook proof pending');
       } else if (row.docsStatus === 'intake_pending') {
-        items.push('Required intake details or document verification pending');
+        items.push('Required document upload or verification pending');
       }
     }
     return items;
@@ -248,7 +263,7 @@ export function EvaluationLinelistTable({
                     </button>
                   </td>
 
-                  {/* Child Name & Caseworker */}
+                  {/* Child Name & Field Worker */}
                   <td className="px-2 py-3.5 align-middle">
                     <div className="font-bold text-slate-900 truncate">{row.childName}</div>
                     <div className="text-[11.5px] text-slate-500 truncate">{row.workerName}</div>
@@ -387,10 +402,30 @@ export function EvaluationLinelistTable({
                       </button>
 
                       {isApproved ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11.5px] font-bold text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Approved
-                        </span>
+                        <div className="inline-flex flex-col items-end gap-1 shrink-0">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 whitespace-nowrap">
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            Approved
+                          </span>
+                          {canEditBankDetails && onOpenBankModal && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('medium');
+                                onOpenBankModal(row);
+                              }}
+                              data-testid={`linelist-bank-btn-${row.id}`}
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold transition-all active:scale-95 cursor-pointer border whitespace-nowrap ${
+                                row.docsStatus === 'bank_pending'
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                              }`}
+                            >
+                              <Landmark className="h-3 w-3 shrink-0" />
+                              {row.docsStatus === 'bank_pending' ? 'Enter Bank' : 'Update Bank'}
+                            </button>
+                          )}
+                        </div>
                       ) : canApprove ? (
                         <button
                           type="button"
@@ -528,10 +563,26 @@ export function EvaluationLinelistTable({
                 </button>
 
                 {isApproved ? (
-                  <div className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-[13px] font-bold text-emerald-700">
-                    <CheckCircle2 className="h-4 w-4" />
-                    Approved
-                  </div>
+                  canEditBankDetails && onOpenBankModal ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenBankModal(row)}
+                      data-testid={`linelist-bank-mobile-btn-${row.id}`}
+                      className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-full text-[13px] font-extrabold active:scale-95 transition-transform cursor-pointer border ${
+                        row.docsStatus === 'bank_pending'
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                      }`}
+                    >
+                      <Landmark className="h-4 w-4" />
+                      {row.docsStatus === 'bank_pending' ? 'Enter Bank' : 'Update Bank'}
+                    </button>
+                  ) : (
+                    <div className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-[13px] font-bold text-emerald-700">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Approved
+                    </div>
+                  )
                 ) : canApprove ? (
                   <button
                     type="button"

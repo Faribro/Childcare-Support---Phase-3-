@@ -20,6 +20,7 @@ import Link from 'next/link';
 import { AppShell } from '@/components/layout/AppShell';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { toDateInputString } from '@/lib/utils/dateInput';
 import { CaregiverSignaturePad } from '@/components/ui/CaregiverSignaturePad';
 import { ExpensesAndApprovalGrid } from '@/components/education/ExpensesAndApprovalGrid';
 import { PhotoUpload } from '@/components/ui/PhotoUpload';
@@ -28,6 +29,9 @@ import { SectionHeader } from '@/components/ui/SectionHeader';
 import { ConsentAudioNotice } from '@/components/ui/ConsentAudioNotice';
 import { LocationFetchButton } from '@/components/ui/LocationFetchButton';
 import { BilingualAddressBlock } from '@/components/forms/BilingualAddressBlock';
+import { CaregiverContactFields } from '@/components/forms/CaregiverContactFields';
+import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
 import { Fingerprint, Users } from 'lucide-react';
 import { AnimatedAppetiteSelector } from '@/components/ui/AnimatedAppetiteSelector';
 import { ImmersiveReaderControls, FORM_READING_SEQUENCE } from '@/components/ui/ImmersiveReaderControls';
@@ -98,6 +102,8 @@ export default function ResumeDraftSinglePage() {
   const router = useRouter();
   const params = useParams();
   const draftId = params?.draftId as string;
+  const { user } = useEvaluationAccess();
+  const [lockedState, setLockedState] = useState<string>('');
 
   const [isLoading, setIsLoading] = useState(true);
   const [draftNotFound, setDraftNotFound] = useState(false);
@@ -493,6 +499,7 @@ export default function ResumeDraftSinglePage() {
 
           let profileOrgName = fr.organizationName || 'India HIV/AIDS Alliance';
           let profileOrgEmail = fr.organizationEmail || '';
+          let profileAssignedState = '';
           if (typeof window !== 'undefined') {
             try {
               const cachedProfile = localStorage.getItem('field_user_profile');
@@ -502,6 +509,11 @@ export default function ResumeDraftSinglePage() {
                 if (p.organizationEmail || p.email || p.googleEmail) {
                   profileOrgEmail = p.organizationEmail || p.email || p.googleEmail;
                 }
+                const isFieldRole = !p.role || p.role === 'FIELD_USER' || p.role === 'CASEWORKER';
+                if (p.assignedState && isFieldRole) {
+                  profileAssignedState = canonicalizeStateName(p.assignedState) || p.assignedState;
+                  setLockedState(profileAssignedState);
+                }
               }
             } catch (_) {}
           }
@@ -509,9 +521,9 @@ export default function ResumeDraftSinglePage() {
           setFormData({
             artNumber: d.artNumber || '',
             koboId: found.koboId || d.artNumber || '',
-            dateOfFilling: d.dateOfFilling || new Date().toISOString().split('T')[0],
+            dateOfFilling: toDateInputString(d.dateOfFilling) || new Date().toISOString().split('T')[0],
             childName: d.childName || '',
-            dob: d.dob || '',
+            dob: toDateInputString(d.dob),
             gender: (d.gender as Gender) || 'Male',
             orphanStatus: (d.orphanStatus as OrphanStatus) || 'Both parents alive',
             caregiverName: d.caregiverName || '',
@@ -526,7 +538,7 @@ export default function ResumeDraftSinglePage() {
             talukMandalBlock: d.talukMandalBlock || '',
             landmark: d.landmark || '',
             fullAddress: d.fullAddress || '',
-            state: d.state || '',
+            state: profileAssignedState || d.state || '',
             district: d.district || '',
             pinCode: d.pinCode || '',
             childAadhaarNumber: d.childAadhaarNumber || b.childAadhaarNumber || '',
@@ -561,14 +573,14 @@ export default function ResumeDraftSinglePage() {
             otherHealthConditions: h.otherHealthConditions || [],
             otherHealthConditionSpecify: h.otherHealthConditionSpecify || '',
             artStatus: (h.artStatus as ARTStatus) || '',
-            artRegistrationDate: h.artRegistrationDate || '',
-            artInitiationDate: h.artInitiationDate || h.artRegistrationDate || '',
+            artRegistrationDate: toDateInputString(h.artRegistrationDate),
+            artInitiationDate: toDateInputString(h.artInitiationDate || h.artRegistrationDate),
             artIdNumber: h.artIdNumber || '',
             artMedicineType: h.artMedicineType || '',
             currentlyOnArt: (h.currentlyOnArt || (found as any).currentlyOnArt || '') as any,
             cd4Count: h.cd4Count !== undefined ? String(h.cd4Count) : '',
             vlStatus: (h.vlStatus as VLStatus) || '',
-            vlDate: h.vlDate || '',
+            vlDate: toDateInputString(h.vlDate),
             viralLoad: h.viralLoad !== undefined ? String(h.viralLoad) : '',
             hasDisability: h.hasDisability || '',
             disabilityType: h.disabilityType || '',
@@ -581,7 +593,7 @@ export default function ResumeDraftSinglePage() {
             educationStatus: (ed.educationStatus as EducationStatus) || '',
             educationStatusSpecify: ed.educationStatusSpecify || '',
             schoolName: ed.schoolName || '',
-            schoolSessionStartDate: ed.schoolSessionStartDate || '',
+            schoolSessionStartDate: toDateInputString(ed.schoolSessionStartDate),
             schoolType: (ed.schoolType as SchoolType) || '',
             currentClass: ed.currentClass !== undefined ? ed.currentClass : ((ed as any).schoolGrade || ''),
             currentClassSpecify: ed.currentClassSpecify || '',
@@ -635,6 +647,20 @@ export default function ResumeDraftSinglePage() {
     }
     load();
   }, [draftId]);
+
+  useEffect(() => {
+    if (!user?.isVerified) return;
+    if (user.role !== 'FIELD_USER') {
+      setLockedState('');
+      return;
+    }
+    const nonWildcardStates = (user.allowedStates || []).filter((s) => s && s !== '*');
+    if (nonWildcardStates.length === 1) {
+      const assigned = canonicalizeStateName(nonWildcardStates[0]) || nonWildcardStates[0];
+      setLockedState(assigned);
+      setFormData((prev) => (prev.state === assigned ? prev : { ...prev, state: assigned }));
+    }
+  }, [user]);
 
   // Monitor caregiver signature in local IndexedDB
   useEffect(() => {
@@ -741,7 +767,7 @@ export default function ResumeDraftSinglePage() {
       uuid: clientUuid,
       clientSubmissionId: clientUuid,
       koboId: formData.koboId || formData.artNumber,
-      interviewerName: formData.formSubmittedBy?.trim() || 'Caseworker',
+      interviewerName: formData.formSubmittedBy?.trim() || 'Field Worker',
       stepIndex: 1, // Single-page form
       demographics: {
         artNumber: formData.artNumber,
@@ -1003,7 +1029,7 @@ export default function ResumeDraftSinglePage() {
       const authoritativeOrgEmail = (formData.organizationEmail || '').trim().toLowerCase();
 
       if (!authoritativeOrgName || !authoritativeOrgEmail || !authoritativeOrgEmail.includes('@')) {
-        setFormError('Authenticated caseworker organisation name and verified email are required from profile. Please complete or restore your caseworker profile.');
+        setFormError('Authenticated field worker organisation name and verified email are required from profile. Please complete or restore your field worker profile.');
         setIsSubmitting(false);
         return;
       }
@@ -1297,7 +1323,7 @@ export default function ResumeDraftSinglePage() {
               </Link>
               <Link href="/assessment/new">
                 <Button variant="primary" size="sm">
-                  Start New Intake
+                  Start New Survey
                 </Button>
               </Link>
             </div>
@@ -1324,7 +1350,7 @@ export default function ResumeDraftSinglePage() {
               </Link>
               <div>
                 <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-                  Child Nutrition & Education Support Intake
+                  Child Nutrition & Education Support Survey
                 </h1>
                 <p className="text-xs text-slate-500">
                   Resume saved draft for {formData.childName || 'Beneficiary'}.
@@ -1523,7 +1549,7 @@ export default function ResumeDraftSinglePage() {
             </div>
 
             {/* Caregiver Details Required for Consent & Signing */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div id="q-caregiver-name" className={getHighlightClass('q-caregiver-name')}>
                 <Input
                   id="caregiver-name"
@@ -1564,6 +1590,17 @@ export default function ResumeDraftSinglePage() {
                   </p>
                 )}
               </div>
+
+              <CaregiverContactFields
+                contactNumber={formData.contactNumber}
+                noPhoneAvailable={formData.noPhoneAvailable}
+                alternateContactNumber={formData.alternateContactNumber}
+                highlightClass={getHighlightClass('q-caregiver-contact')}
+                error={errorsByField['demographics-contactNumber']?.message}
+                onChange={(updates) => {
+                  setFormData((prev) => ({ ...prev, ...updates }));
+                }}
+              />
             </div>
 
             {/* Signature Pad or Refusal Alert */}
@@ -1588,7 +1625,7 @@ export default function ResumeDraftSinglePage() {
                   <div>
                     <p className="font-bold text-sm">Consent Not Granted</p>
                     <p className="mt-0.5 text-rose-700">
-                      Under Alliance India child safeguarding protocols, intake cannot proceed without informed caregiver consent.
+                      Under Alliance India child safeguarding protocols, assessment cannot proceed without informed caregiver consent.
                     </p>
                   </div>
                 </div>
@@ -1617,7 +1654,7 @@ export default function ResumeDraftSinglePage() {
 
             <div id="q-child-date">
               <Input
-                label="Date of Intake Visit *"
+                label="Date of Survey Visit *"
                 type="date"
                 required
                 value={formData.dateOfFilling}
@@ -1756,6 +1793,7 @@ export default function ResumeDraftSinglePage() {
           {/* Bilingual Paper Form A12 Address Block */}
           <div className="mt-6 pt-5 border-t border-purple-100" id="demographics-fullAddress">
             <BilingualAddressBlock
+              lockedState={lockedState}
               data={{
                 residenceType: formData.residenceType,
                 doorAndColony: formData.doorAndColony,
@@ -1763,16 +1801,17 @@ export default function ResumeDraftSinglePage() {
                 villageCity: formData.villageCity,
                 talukMandalBlock: formData.talukMandalBlock,
                 landmark: formData.landmark,
-                state: formData.state,
+                state: lockedState || formData.state,
                 district: formData.district,
                 pinCode: formData.pinCode,
-                contactNumber: formData.contactNumber,
-                noPhoneAvailable: formData.noPhoneAvailable,
-                alternateContactNumber: formData.alternateContactNumber,
               }}
               onChange={(updates) => {
                 setFormData((prev) => {
-                  const merged = { ...prev, ...updates };
+                  const merged = {
+                    ...prev,
+                    ...updates,
+                    ...(lockedState ? { state: lockedState } : {}),
+                  };
                   // Synthesize single fullAddress for backwards compatibility
                   const fullAddress = [
                     merged.doorAndColony,
@@ -1797,7 +1836,6 @@ export default function ResumeDraftSinglePage() {
                 'demographics-state': errorsByField['demographics-state']?.message,
                 'demographics-district': errorsByField['demographics-district']?.message,
                 'demographics-pinCode': errorsByField['demographics-pinCode']?.message,
-                'demographics-contactNumber': errorsByField['demographics-contactNumber']?.message,
               }}
             />
           </div>
@@ -2980,7 +3018,7 @@ export default function ResumeDraftSinglePage() {
           <SectionHeader prefix="Verify & " emphasis="submit" suffix=" this assessment" emphasisColor="text-emerald-700" borderColor="border-emerald-100/80" eyebrowColor="text-emerald-500/90" errorCount={errorsBySection['review']?.length || 0} />
 
           <div className="space-y-4">
-            {/* Caseworker Attestation & Verification Confirmation */}
+            {/* Field Worker Attestation & Verification Confirmation */}
             <div
               id="review-allInfoCorrect"
               tabIndex={-1}

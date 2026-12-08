@@ -130,7 +130,7 @@ export function NotebookHero({ canInstall, onInstallClick, isStandalone = false 
               <div className={`lg:col-span-7 space-y-6 ${motionStyles.heroHeadline}`}>
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-mono font-bold tracking-wider uppercase bg-[#F2EAE0] text-[#5C4D3C] border border-[#DAC8B5]">
                   <Sparkles className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Frontline Casework Intake &amp; Care</span>
+                  <span>Frontline Fieldwork &amp; Child Care</span>
                 </div>
 
                 <h1
@@ -159,7 +159,7 @@ export function NotebookHero({ canInstall, onInstallClick, isStandalone = false 
                 </h1>
 
                 <p className="text-base sm:text-lg text-slate-700 leading-relaxed max-w-2xl font-normal">
-                  A dignified, offline-first field notebook for frontline caseworkers. Record nutrition,
+                  A dignified, offline-first field notebook for frontline field workers. Record nutrition,
                   schooling, and household needs in remote homes—saving every detail safely on your device,
                   and syncing seamlessly when signal returns.
                 </p>
@@ -234,7 +234,7 @@ export function NotebookHero({ canInstall, onInstallClick, isStandalone = false 
                 </div>
               </div>
 
-              {/* Right Column: Synthetic Intake Device Mockup with Scroll-Linked Perspective */}
+              {/* Right Column: Synthetic Survey Device Mockup with Scroll-Linked Perspective */}
               <div
                 className={`lg:col-span-5 ${motionStyles.heroDevice} transition-transform duration-200 ease-out`}
                 style={{ transform: devicePerspectiveTransform }}
@@ -263,7 +263,7 @@ export function NotebookHero({ canInstall, onInstallClick, isStandalone = false 
                       className="opacity-75"
                     />
                   </svg>
-                  <SyntheticIntakeMockup />
+                  <SyntheticSurveyMockup />
                 </div>
               </div>
             </div>
@@ -287,13 +287,13 @@ export function NotebookHero({ canInstall, onInstallClick, isStandalone = false 
 }
 
 /* ──────────────────────────────────────────────────────────────────────────
-   Synthetic Intake Device Mockup
+   Synthetic Survey Device Mockup
    Shows a realistic-looking but entirely synthetic phone/tablet UI
-   of the field intake form — no real beneficiary data.
+   of the field survey form — no real beneficiary data.
    ────────────────────────────────────────────────────────────────────────── */
-function SyntheticIntakeMockup() {
+function SyntheticSurveyMockup() {
   return (
-    <div className="relative mx-auto max-w-[340px] lg:max-w-none" aria-label="Sample field intake form preview">
+    <div className="relative mx-auto max-w-[340px] lg:max-w-none" aria-label="Sample field survey form preview">
       {/* Archival tape strip pinning the device card */}
       <div className="notebook-tape absolute -top-3 left-1/2 -translate-x-1/2 w-28 h-6 rounded-xs transform -rotate-1 pointer-events-none" aria-hidden="true" />
 

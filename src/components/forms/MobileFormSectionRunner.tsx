@@ -25,7 +25,7 @@ export const FORM_SECTIONS = [
   { id: 'sec-nutrition', key: 'nutrition', number: '06', title: 'Anthropometry & Nutrition', shortTitle: 'Nutrition' },
   { id: 'sec-education', key: 'education', number: '07', title: 'Education & Schooling', shortTitle: 'Education' },
   { id: 'sec-expenses', key: 'expenses', number: '08', title: 'Education Expenses & Aid', shortTitle: 'Expenses' },
-  { id: 'sec-review', key: 'review', number: '09', title: 'Caseworker Verification & Submit', shortTitle: 'Finalize' },
+  { id: 'sec-review', key: 'review', number: '09', title: 'Field Worker Verification & Submit', shortTitle: 'Finalize' },
 ] as const;
 
 interface MobileFormSectionRunnerProps {

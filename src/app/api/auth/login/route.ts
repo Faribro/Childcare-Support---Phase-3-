@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticateUser, setSessionCookie } from '@/lib/server/sessionService';
 import { logSecurityEvent, validateCsrfOrigin } from '@/lib/server/authorisation';
 import { isLeadershipSharedPasswordPermitted } from '@/lib/server/leadershipAuthPolicy';
+import {
+  isStateGateRequired,
+  resolveEnforcedStateFromRequest,
+  verifyLeaderGateRequest,
+  verifyStateGateRequest,
+} from '@/lib/server/staffAccessGateService';
+import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
 import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimit';
 import { logServerError } from '@/lib/server/errorLogger';
 
@@ -102,7 +109,42 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const authResult = await authenticateUser(identifier, password, clientIp);
+    // Enforce State Gate / State Scope boundaries for email-based password logins (State Team CSC-...)
+    // or whenever an active state gate / expectedState scope is attached to the request.
+    let enforcedState: string | undefined;
+    const hasStateGateContext = Boolean(body?.expectedState || verifyStateGateRequest(req).present);
+    const shouldEnforceStateGate =
+      hasStateGateContext || (isStateGateRequired() && normalizedIdentifier.includes('@') && !verifyLeaderGateRequest(req));
+
+    if (shouldEnforceStateGate) {
+      const scopeCheck = resolveEnforcedStateFromRequest(req, body?.expectedState);
+      if (!scopeCheck.allowed) {
+        logSecurityEvent({
+          actor: normalizedIdentifier,
+          actorRole: 'UNKNOWN',
+          eventType: 'AUTH_FAILURE',
+          outcome: 'DENY',
+          ip: clientIp,
+          details: `Password login rejected by State Gate (${scopeCheck.code || 'STATE_GATE_DENIED'})`,
+        });
+        return NextResponse.json(
+          {
+            status: 'error',
+            code: scopeCheck.code || 'STATE_GATE_REQUIRED',
+            message: scopeCheck.error || 'State Gate verification is required before signing in.',
+          },
+          { status: scopeCheck.statusCode }
+        );
+      }
+      enforcedState = scopeCheck.enforcedState;
+    }
+
+    const authResult = await authenticateUser(
+      identifier,
+      password,
+      clientIp,
+      enforcedState ? { expectedState: enforcedState } : undefined
+    );
 
     if (!authResult.success) {
       logSecurityEvent({
@@ -118,6 +160,32 @@ export async function POST(req: NextRequest) {
         { status: 'error', code: 'AUTH_FAILED', message: authResult.error },
         { status: authResult.statusCode }
       );
+    }
+
+    // Defense-in-depth post-auth state scoping check for non-global coordinator accounts
+    if (
+      enforcedState &&
+      authResult.user.role !== 'LEADERSHIP' &&
+      authResult.user.role !== 'ADMIN'
+    ) {
+      const statePermitted = authResult.user.allowedStates.some(
+        (s) => s === '*' || (canonicalizeStateName(s) || s) === enforcedState
+      );
+      if (!statePermitted) {
+        logSecurityEvent({
+          actor: authResult.user.username,
+          actorRole: authResult.user.role,
+          eventType: 'SCOPE_VIOLATION',
+          outcome: 'DENY',
+          ip: clientIp,
+          scope: `attempted=${enforcedState}`,
+          details: 'Coordinator password login denied due to state scope mismatch.',
+        });
+        return NextResponse.json(
+          { status: 'error', code: 'AUTH_FAILED', message: 'Invalid username or password.' },
+          { status: 401 }
+        );
+      }
     }
 
     // Post-authentication cutover check for role
@@ -157,7 +225,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    setSessionCookie(response, authResult.token);
+    setSessionCookie(response, authResult.token, req);
     return response;
   } catch (err: any) {
     logServerError('POST /api/auth/login', err);

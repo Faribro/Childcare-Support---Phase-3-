@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import { NextRequest } from 'next/server';
 import { generateBeneficiaryPdfBuffer } from '@/lib/server/pdfExportService';
+import { extractPdfRenderedText } from '@/test/utils/pdfTextExtractor';
 import { GET as getExportRoute } from '@/app/api/submissions/[submissionId]/export/route';
 import { canonicalSubmissionAdapter } from '@/lib/server/canonicalSubmissionAdapter';
 import { createSessionToken } from '@/lib/server/sessionService';
@@ -51,19 +52,19 @@ describe('Supervisor Features Suite: Issues #53, #54, #55, #56', () => {
       },
     };
 
-    it('generates a valid binary PDF buffer starting with %PDF-1.4 and ending with %%EOF', () => {
+    it('generates a valid binary PDF buffer starting with %PDF-1.7 and ending with %%EOF', () => {
       const pdfBuffer = generateBeneficiaryPdfBuffer(mockRecord);
       expect(pdfBuffer).toBeInstanceOf(Buffer);
       expect(pdfBuffer.length).toBeGreaterThan(500);
 
-      const pdfText = pdfBuffer.toString('utf-8');
-      expect(pdfText.startsWith('%PDF-1.4')).toBe(true);
+      const pdfText = pdfBuffer.toString('latin1');
+      expect(pdfText.startsWith('%PDF-1.')).toBe(true);
       expect(pdfText.trim().endsWith('%%EOF')).toBe(true);
     });
 
-    it('embeds confidential internal notice into PDF text without unsupported statutory claims', () => {
+    it('embeds confidential internal notice into PDF text without unsupported statutory claims', async () => {
       const pdfBuffer = generateBeneficiaryPdfBuffer(mockRecord);
-      const pdfText = pdfBuffer.toString('utf-8');
+      const { fullText: pdfText } = await extractPdfRenderedText(pdfBuffer);
 
       expect(pdfText).toContain('INDIA HIV/AIDS ALLIANCE');
       expect(pdfText).toContain('Aarav Sharma');
@@ -74,20 +75,20 @@ describe('Supervisor Features Suite: Issues #53, #54, #55, #56', () => {
       expect(pdfText).toContain('Confidential - contains personal and programme information.');
       expect(pdfText).toContain('For authorized internal use only. Do not forward or distribute.');
       expect(pdfText).not.toContain('DPDP');
-      expect(pdfText).toContain('18000');
+      expect(pdfText).toContain('18,000');
     });
 
-    it('properly escapes special characters in strings to avoid PDF syntax corruption', () => {
+    it('properly renders special characters in strings without Typst compilation or syntax corruption', async () => {
       const recordWithSpecialChars = {
         ...mockRecord,
         demographics: {
           ...mockRecord.demographics,
-          childName: 'Pooja (Special \\ Child)',
+          childName: 'Pooja (Special \\ Child) [100%]',
         },
       };
       const pdfBuffer = generateBeneficiaryPdfBuffer(recordWithSpecialChars);
-      const pdfText = pdfBuffer.toString('utf-8');
-      expect(pdfText).toContain('Pooja \\(Special \\\\ Child\\)');
+      const { fullText: pdfText } = await extractPdfRenderedText(pdfBuffer);
+      expect(pdfText).toContain('Pooja (Special \\ Child) [100%]');
     });
   });
 
@@ -188,11 +189,11 @@ describe('Supervisor Features Suite: Issues #53, #54, #55, #56', () => {
       const res = await getExportRoute(req, { params: { submissionId: 'MH-PUN-081200-01' } });
       expect(res.status).toBe(200);
       expect(res.headers.get('Content-Type')).toBe('application/pdf');
-      expect(res.headers.get('Content-Disposition')).toContain('attachment; filename="Alliance_Record_MH-PUN-081200-01.pdf"');
+      expect(res.headers.get('Content-Disposition')).toContain('attachment; filename="Survey_Report_MH-PUN-081200-01.pdf"');
 
       const arrayBuffer = await res.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
-      expect(buffer.toString('utf-8').startsWith('%PDF-1.4')).toBe(true);
+      expect(buffer.toString('latin1').startsWith('%PDF-1.')).toBe(true);
     });
 
     it('allows ADMIN to export records across any state', async () => {

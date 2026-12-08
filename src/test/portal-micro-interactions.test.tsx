@@ -666,9 +666,9 @@ describe('Workstream D: Four Field-Worker Portal Micro-Interactions', () => {
       await Promise.resolve();
     });
     expect(fetchCount).toBe(1);
-    expect(screen.getByText(/Bank Details Status \(Read-Only Preview\)/i)).toBeDefined();
+    expect(screen.getByText(/Post-Approval Bank Details & Passbook Follow-Up/i)).toBeDefined();
     expect(
-      screen.getByText(/Self-service bank details entry is not yet live for field worker accounts/i)
+      screen.getByText(/awaiting beneficiary bank details and passbook document upload/i)
     ).toBeDefined();
 
     // 9c. Missing Docs tab uses canonical document applicability (excludes pre-approval Nutrition-only complete intake)

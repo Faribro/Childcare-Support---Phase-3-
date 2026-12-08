@@ -4,10 +4,15 @@ import React, { useState, useCallback, useMemo } from 'react';
 import { PhotoUpload } from '@/components/ui/PhotoUpload';
 import { Input } from '@/components/ui/Input';
 import {
+  DocumentPreviewThumbnail,
+  DocumentViewerModal,
+} from '@/components/evaluation/DocumentPreviewThumbnail';
+import {
   GraduationCap,
   Clock,
   FileText,
   Copy,
+  Eye,
 } from 'lucide-react';
 
 export interface ExpenseItem {
@@ -59,6 +64,9 @@ interface ExpensesAndApprovalGridProps {
   marksheetNotAvailableReason?: string;
   onMarksheetNotAvailableReasonChange?: (reason: string) => void;
   isReadOnly?: boolean;
+  canReplaceDocuments?: boolean;
+  previewRefreshToken?: number | string;
+  onOpenDocumentPreview?: (docType: 'feeReceiptPhoto' | 'marksheetPhoto', title: string, url: string) => void;
   errors?: Record<string, string>;
 }
 
@@ -225,8 +233,23 @@ export function ExpensesAndApprovalGrid({
   marksheetNotAvailableReason = '',
   onMarksheetNotAvailableReasonChange,
   isReadOnly = false,
+  canReplaceDocuments = false,
+  previewRefreshToken = 0,
+  onOpenDocumentPreview,
   errors = {},
 }: ExpensesAndApprovalGridProps) {
+  const [localPreviewDoc, setLocalPreviewDoc] = useState<{
+    docType: 'feeReceiptPhoto' | 'marksheetPhoto';
+    title: string;
+    url: string;
+  } | null>(null);
+
+  const safeDisplayUrl = (rawUrl?: string): string => {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed || /^(gcs|gs):\/\//i.test(trimmed)) return '';
+    return trimmed;
+  };
   /**
    * Per-row "Current cost = Required cost" checkbox state.
    * Key: expense row key (e.g. "schoolFees").
@@ -572,7 +595,7 @@ export function ExpensesAndApprovalGrid({
 
       {/* Document Verification & Photo Uploads */}
       {isReadOnly ? (
-        /* ── Read-only attachment viewer (issue #42) ─────────────────────── */
+        /* ── Read-only same-window attachment viewer ─────────────────────── */
         /* Render if at least one document URL or remark is present. If none
            were uploaded, omit the section to keep the read-only view clean. */
         Boolean(currentExpenses.feeReceiptPhotoUrl || currentExpenses.marksheetPhotoUrl || currentExpenses.remarks) && (
@@ -584,42 +607,102 @@ export function ExpensesAndApprovalGrid({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Fee Receipt */}
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
                   School Fee Receipt
                 </p>
                 {currentExpenses.feeReceiptPhotoUrl ? (
-                  <a
-                    href={currentExpenses.feeReceiptPhotoUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center space-x-2 text-xs font-semibold text-purple-700 hover:text-purple-900 underline underline-offset-2"
-                    aria-label="Open school fee receipt document"
-                  >
-                    <FileText className="h-4 w-4 flex-shrink-0" />
-                    <span>View Fee Receipt</span>
-                  </a>
+                  (() => {
+                    const resolvedUrl = safeDisplayUrl(currentExpenses.feeReceiptPhotoUrl);
+                    const openFeeModal = () => {
+                      if (!resolvedUrl) return;
+                      if (onOpenDocumentPreview) {
+                        onOpenDocumentPreview('feeReceiptPhoto', 'School Fee Receipt', resolvedUrl);
+                      } else {
+                        setLocalPreviewDoc({
+                          docType: 'feeReceiptPhoto',
+                          title: 'School Fee Receipt',
+                          url: resolvedUrl,
+                        });
+                      }
+                    };
+                    return (
+                      <div className="space-y-1.5">
+                        <DocumentPreviewThumbnail
+                          title="School Fee Receipt"
+                          assetUrl={resolvedUrl}
+                          inlineUrl={
+                            resolvedUrl.startsWith('data:') || resolvedUrl.startsWith('blob:')
+                              ? resolvedUrl
+                              : null
+                          }
+                          onPreview={openFeeModal}
+                          heightClass="h-28"
+                          refreshToken={previewRefreshToken}
+                        />
+                        <button
+                          type="button"
+                          onClick={openFeeModal}
+                          className="inline-flex items-center space-x-1.5 text-xs font-semibold text-purple-700 hover:text-purple-900 underline underline-offset-2 cursor-pointer"
+                          aria-label="View school fee receipt document"
+                        >
+                          <Eye className="h-3.5 w-3.5 flex-shrink-0" />
+                          <span>View Fee Receipt</span>
+                        </button>
+                      </div>
+                    );
+                  })()
                 ) : (
                   <p className="text-xs text-slate-400 italic">Not uploaded</p>
                 )}
               </div>
 
               {/* Marksheet */}
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
                   Previous Year Marksheet
                 </p>
                 {currentExpenses.marksheetPhotoUrl ? (
-                  <a
-                    href={currentExpenses.marksheetPhotoUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center space-x-2 text-xs font-semibold text-purple-700 hover:text-purple-900 underline underline-offset-2"
-                    aria-label="Open previous year marksheet document"
-                  >
-                    <FileText className="h-4 w-4 flex-shrink-0" />
-                    <span>View Marksheet</span>
-                  </a>
+                  (() => {
+                    const resolvedUrl = safeDisplayUrl(currentExpenses.marksheetPhotoUrl);
+                    const openMarksheetModal = () => {
+                      if (!resolvedUrl) return;
+                      if (onOpenDocumentPreview) {
+                        onOpenDocumentPreview('marksheetPhoto', 'Previous Year Marksheet', resolvedUrl);
+                      } else {
+                        setLocalPreviewDoc({
+                          docType: 'marksheetPhoto',
+                          title: 'Previous Year Marksheet',
+                          url: resolvedUrl,
+                        });
+                      }
+                    };
+                    return (
+                      <div className="space-y-1.5">
+                        <DocumentPreviewThumbnail
+                          title="Previous Year Marksheet"
+                          assetUrl={resolvedUrl}
+                          inlineUrl={
+                            resolvedUrl.startsWith('data:') || resolvedUrl.startsWith('blob:')
+                              ? resolvedUrl
+                              : null
+                          }
+                          onPreview={openMarksheetModal}
+                          heightClass="h-28"
+                          refreshToken={previewRefreshToken}
+                        />
+                        <button
+                          type="button"
+                          onClick={openMarksheetModal}
+                          className="inline-flex items-center space-x-1.5 text-xs font-semibold text-purple-700 hover:text-purple-900 underline underline-offset-2 cursor-pointer"
+                          aria-label="View previous year marksheet document"
+                        >
+                          <Eye className="h-3.5 w-3.5 flex-shrink-0" />
+                          <span>View Marksheet</span>
+                        </button>
+                      </div>
+                    );
+                  })()
                 ) : (
                   <p className="text-xs text-slate-400 italic">Not uploaded</p>
                 )}
@@ -633,6 +716,35 @@ export function ExpensesAndApprovalGrid({
                 </p>
                 <p className="text-xs text-slate-700">{currentExpenses.remarks}</p>
               </div>
+            )}
+
+            {localPreviewDoc && (
+              <DocumentViewerModal
+                isOpen={true}
+                title={localPreviewDoc.title}
+                url={localPreviewDoc.url}
+                inlineUrl={
+                  localPreviewDoc.url.startsWith('data:') || localPreviewDoc.url.startsWith('blob:')
+                    ? localPreviewDoc.url
+                    : null
+                }
+                canEdit={
+                  canReplaceDocuments &&
+                  Boolean(
+                    localPreviewDoc.docType === 'feeReceiptPhoto'
+                      ? onReceiptPhotoReplace
+                      : onMarksheetPhotoReplace
+                  )
+                }
+                onReplace={async (newDataUrl: string) => {
+                  if (localPreviewDoc.docType === 'feeReceiptPhoto' && onReceiptPhotoReplace) {
+                    await onReceiptPhotoReplace(newDataUrl);
+                  } else if (localPreviewDoc.docType === 'marksheetPhoto' && onMarksheetPhotoReplace) {
+                    await onMarksheetPhotoReplace(newDataUrl);
+                  }
+                }}
+                onClose={() => setLocalPreviewDoc(null)}
+              />
             )}
           </div>
         )

@@ -71,6 +71,7 @@ export async function POST(req: NextRequest) {
   const invitedEmail = typeof body?.invitedEmail === 'string' ? body.invitedEmail.trim().toLowerCase() : '';
   const recipientName = typeof body?.recipientName === 'string' ? body.recipientName.trim() : undefined;
   const rawState = typeof body?.assignedState === 'string' ? body.assignedState.trim() : '';
+  const organization = typeof body?.organization === 'string' ? body.organization.trim().slice(0, 120) : undefined;
   const note = typeof body?.note === 'string' ? body.note.trim() : undefined;
   const expiresInDays = typeof body?.expiresInDays === 'number' ? body.expiresInDays : Number(body?.expiresInDays);
   const issuedBy = scope.username || scope.userId || 'administration';
@@ -82,6 +83,7 @@ export async function POST(req: NextRequest) {
     recipientName,
     invitedEmail,
     assignedState: rawState,
+    ...(organization ? { organization } : {}),
     issuedBy,
     actorRateKey: scope.username || scope.userId || 'administration',
     note,

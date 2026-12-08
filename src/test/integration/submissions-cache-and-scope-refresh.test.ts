@@ -141,7 +141,7 @@ describe('PR #74 Security Review & Correction Gate — Scope, Auth, Cache Isolat
   });
 
   describe('2. Authenticated FIELD_USER State & District Scope Enforcement', () => {
-    it('restricts authenticated FIELD_USER (Maharashtra/Pune) to Pune records only, enforces scope in upstream Apps Script query, and blocks other states/districts with 403', async () => {
+    it('restricts authenticated FIELD_USER to own-state authored records in upstream query and blocks explicit out-of-scope state/district params with 403', async () => {
       (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
       process.env.E2E_ALLOW_LOCAL_MOCK = 'true';
 
@@ -155,7 +155,7 @@ describe('PR #74 Security Review & Correction Gate — Scope, Auth, Cache Isolat
 
       const listSpy = vi.spyOn(canonicalSubmissionAdapter, 'listSubmissions');
 
-      // 1. Authorized query within assigned state & district succeeds and passes state+district to adapter
+      // 1. Authorized query within assigned state succeeds and passes state scope without forcing district filter on own-record queries
       const validListReq = new NextRequest('http://localhost:3000/api/submissions?limit=50', {
         method: 'GET',
         headers: { Cookie: `evaluation_session_token=${fieldToken}` },
@@ -165,7 +165,7 @@ describe('PR #74 Security Review & Correction Gate — Scope, Auth, Cache Isolat
       expect(listSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           state: 'Maharashtra',
-          district: 'Pune',
+          district: undefined,
         })
       );
       const validListBody = await validListRes.json();

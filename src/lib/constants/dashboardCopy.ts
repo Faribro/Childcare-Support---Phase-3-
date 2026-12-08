@@ -56,7 +56,7 @@ export const DASHBOARD_COPY = {
 
   mobile: {
     startSurveyTitle: 'Start New Survey',
-    startSurveySubtitle: 'New beneficiary intake assessment',
+    startSurveySubtitle: 'New beneficiary nutrition assessment',
     draftsTitle: 'Drafts',
     draftsSubtitle: 'Saved locally on this device',
     waitingToSendTitle: 'Waiting to send',

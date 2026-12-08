@@ -3,7 +3,7 @@
 import React, { useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Activity, TableProperties, BarChart3, Users, Shield } from 'lucide-react';
+import { Activity, TableProperties, BarChart3, Shield } from 'lucide-react';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 
 interface SupervisorTabNavProps {
@@ -43,12 +43,6 @@ export function SupervisorTabNav({ rightAction }: SupervisorTabNavProps) {
         icon: BarChart3,
         exact: false,
       },
-      {
-        href: '/supervisor/field-workers',
-        label: 'Field Workers',
-        icon: Users,
-        exact: false,
-      },
     ];
 
     if (!isStateReviewer) {
@@ -80,7 +74,7 @@ export function SupervisorTabNav({ rightAction }: SupervisorTabNavProps) {
   return (
     <nav
       aria-label="Evaluation Workspace Navigation"
-      className="sticky top-[60px] md:top-[72px] z-30 mb-3 sm:mb-4 bg-white/92 backdrop-blur-md border border-sky-100/90 rounded-2xl p-1.5 shadow-[0_4px_16px_-4px_rgba(7,43,124,0.08)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 select-none"
+      className="sticky top-2 md:top-3 z-30 mb-3 sm:mb-4 bg-white/92 backdrop-blur-md border border-sky-100/90 rounded-2xl p-1.5 shadow-[0_4px_16px_-4px_rgba(7,43,124,0.08)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 select-none"
     >
       <div
         className="relative flex items-center space-x-1 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory p-0.5"
@@ -117,7 +111,7 @@ export function SupervisorTabNav({ rightAction }: SupervisorTabNavProps) {
         })}
       </div>
 
-      {/* Right Side Actions / Tools */}
+      {/* Right Side Actions */}
       {rightAction && (
         <div className="flex items-center space-x-2 px-1.5 pb-1 sm:pb-0 shrink-0">
           {rightAction}

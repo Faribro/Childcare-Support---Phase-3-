@@ -111,7 +111,7 @@ describe('Form Submission Select Defaults, Exact Field IDs & Error Focus Regress
 
     const phoneMeta = getFieldMetadata(['demographics', 'contactNumber']);
     expect(phoneMeta.elementId).toBe('demographics-contactNumber');
-    expect(phoneMeta.sectionKey).toBe('demographics');
+    expect(phoneMeta.sectionKey).toBe('consent');
   });
 
   it('3. Dual-path errors targeting the same physical input (e.g. interviewerName + finalReview.formSubmittedBy, or demographics.caregiverName + caregiverConsent.caregiverName) deduplicate to 1 error', () => {
@@ -122,7 +122,7 @@ describe('Form Submission Select Defaults, Exact Field IDs & Error Focus Regress
           fieldKey: 'finalReview.formSubmittedBy',
           sectionKey: 'review',
           message: 'Please enter your name using at least 2 characters.',
-          label: 'Interviewer / Caseworker name',
+          label: 'Interviewer / Field Worker name',
           elementId: 'review-formSubmittedBy',
         },
         {
@@ -130,7 +130,7 @@ describe('Form Submission Select Defaults, Exact Field IDs & Error Focus Regress
           fieldKey: 'interviewerName',
           sectionKey: 'review',
           message: 'Please enter your name using at least 2 characters.',
-          label: 'Interviewer / Caseworker name',
+          label: 'Interviewer / Field Worker name',
           elementId: 'review-formSubmittedBy',
         },
       ],

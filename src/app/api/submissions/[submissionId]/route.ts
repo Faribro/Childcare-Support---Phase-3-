@@ -4,6 +4,8 @@ import { canonicalSubmissionAdapter } from '@/lib/server/canonicalSubmissionAdap
 import { validateSubmissionAttachments } from '@/lib/server/assetValidation';
 import { buildRateLimitHeaders, checkUserAwareRateLimit } from '@/lib/server/rateLimit';
 import { logServerError } from '@/lib/server/errorLogger';
+import { deriveApprovalState } from '@/lib/shared/submissionStages';
+import { dispatchChildApprovalBankNotifications } from '@/lib/server/childApprovalNotificationService';
 import {
   resolveServerVerifiedRole,
   resolveUserAccessScope,
@@ -119,6 +121,7 @@ export async function GET(
     let canReplaceDocuments = false;
     let canChangeApproval = false;
     let canDelete = false;
+    let canEnterBankDetails = false;
     let capabilityReason: string | undefined = undefined;
 
     if (!scope.isVerified && !syntheticDemoAllowed) {
@@ -128,6 +131,7 @@ export async function GET(
       canReplaceDocuments = false;
       canChangeApproval = false;
       canDelete = false;
+      canEnterBankDetails = false;
       capabilityReason = 'Authentication required to edit assessments.';
     } else if (scope.role === 'ADMIN') {
       canEdit = true;
@@ -136,6 +140,7 @@ export async function GET(
       canReplaceDocuments = true;
       canChangeApproval = true;
       canDelete = true;
+      canEnterBankDetails = true;
     } else if (scope.role === 'LEADERSHIP') {
       canEdit = true;
       canEditAssessment = true;
@@ -143,6 +148,7 @@ export async function GET(
       canReplaceDocuments = true;
       canChangeApproval = true;
       canDelete = true;
+      canEnterBankDetails = true;
     } else if (scope.role === 'STATE_REVIEWER') {
       const recordState = record?.state || record?.['18\nState'] || record?.demographics?.state || 'Maharashtra';
       if (!isStateAuthorized(scope, recordState)) {
@@ -152,6 +158,7 @@ export async function GET(
         canReplaceDocuments = false;
         canChangeApproval = false;
         canDelete = false;
+        canEnterBankDetails = false;
         capabilityReason = `State reviewers can only edit records within their assigned state (${scope.allowedStates.join(', ')}).`;
       } else if (scope.canEdit === false) {
         canEdit = false;
@@ -160,14 +167,19 @@ export async function GET(
         canReplaceDocuments = false;
         canChangeApproval = false;
         canDelete = false;
+        canEnterBankDetails = false;
         capabilityReason = 'Your current State Reviewer session operates under a read-only policy.';
       } else {
         canEdit = true;
         canEditAssessment = true;
         canUploadOutstandingDocuments = true;
-        canReplaceDocuments = true;
+        canReplaceDocuments = !isApproved;
         canChangeApproval = false;
         canDelete = true;
+        canEnterBankDetails = true;
+        if (isApproved) {
+          capabilityReason = 'This assessment has been approved by Leadership. Only Administrator or Leadership users may replace supporting child or education documents.';
+        }
       }
     } else if (scope.role === 'FIELD_USER') {
       if (isAuthor) {
@@ -178,7 +190,8 @@ export async function GET(
           canReplaceDocuments = false;
           canChangeApproval = false;
           canDelete = false;
-          capabilityReason = 'This assessment has been approved by Leadership and is locked against field-worker edits. Post-approval bank documents may still be uploaded.';
+          canEnterBankDetails = true;
+          capabilityReason = 'This assessment has been approved by Leadership and is locked against field-worker edits. Post-approval bank details and passbook documents may still be submitted.';
         } else {
           canEdit = true;
           canEditAssessment = true;
@@ -186,6 +199,7 @@ export async function GET(
           canReplaceDocuments = true;
           canChangeApproval = false;
           canDelete = false;
+          canEnterBankDetails = true;
         }
       } else {
         canEdit = false;
@@ -194,6 +208,7 @@ export async function GET(
         canReplaceDocuments = false;
         canChangeApproval = false;
         canDelete = false;
+        canEnterBankDetails = false;
         capabilityReason = 'Only the originating field worker or an authorized State Team reviewer can edit this assessment.';
       }
     } else {
@@ -203,6 +218,7 @@ export async function GET(
       canReplaceDocuments = false;
       canChangeApproval = false;
       canDelete = false;
+      canEnterBankDetails = false;
       capabilityReason = 'Editing not permitted for your current role.';
     }
 
@@ -213,6 +229,7 @@ export async function GET(
       canReplaceDocuments,
       canChangeApproval,
       canDelete,
+      canEnterBankDetails,
       reason: capabilityReason,
     };
 
@@ -419,7 +436,7 @@ export async function PATCH(
     rawBody.expectedVersion = resolvedVersion;
 
     const flattenedBody = flattenPatchBody(rawBody);
-    const attachmentRes = validateSubmissionAttachments(rawBody);
+    const attachmentRes = validateSubmissionAttachments({ ...rawBody, ...flattenedBody });
     if (!attachmentRes.valid) {
       return NextResponse.json(
         {
@@ -428,7 +445,7 @@ export async function PATCH(
           message: attachmentRes.message || 'Uploaded attachment exceeds limits or uses an unsupported format.',
           requestId,
         },
-        { status: attachmentRes.statusCode || 422 }
+        { status: attachmentRes.statusCode || 422, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -498,8 +515,8 @@ export async function PATCH(
         );
 
         if (isApproved) {
-          // If approved, field caseworkers can only submit post-approval banking corrections.
-          // General intake, demographics, and clinical fields remain strictly locked.
+          // If approved, field workers can only submit post-approval banking corrections.
+          // General survey, demographics, and clinical fields remain strictly locked.
           const allowedBankPatchKeys = new Set([
             'expectedVersion',
             'bankAccountHolderName',
@@ -508,11 +525,16 @@ export async function PATCH(
             'bankName',
             'branchName',
             'accountHolderName',
+            'accountNumber',
+            'ifscCode',
+            'bankLinkedMobileNumber',
             'bankAccountNumberMasked',
             'bankIfsc',
             'bankMobile',
             'bankAccountNo',
             'ifsc',
+            'passbookPhotoUrl',
+            'passbookPhotoCaptured',
           ]);
 
           const patchKeys = Object.keys(patchPayload);
@@ -525,13 +547,13 @@ export async function PATCH(
               eventType: 'ACCESS_DENIED',
               outcome: 'DENY',
               targetResource: submissionId,
-              details: 'Field worker attempted to edit intake fields on a Leadership-approved record.',
+              details: 'Field worker attempted to edit assessment fields on a Leadership-approved record.',
             });
             return NextResponse.json(
               {
                 status: 'error',
                 code: 'RECORD_LOCKED_APPROVED',
-                message: 'This assessment has been approved by Leadership and is locked against field-worker intake edits. Contact your State Team coordinator for revision requests.',
+                message: 'This assessment has been approved by Leadership and is locked against field-worker survey edits. Contact your State Team coordinator for revision requests.',
                 requestId,
               },
               { status: 403 }
@@ -570,11 +592,34 @@ export async function PATCH(
       }
     }
 
+    const isApprovalUpdateRequested =
+      (scope.role === 'ADMIN' || scope.role === 'LEADERSHIP') &&
+      (patchPayload.approvedAllianceIndia !== undefined ||
+        typeof (patchPayload as Record<string, any>).approvalStatus === 'string');
+
+    let prePatchRecord: Record<string, any> | null = null;
+    if (isApprovalUpdateRequested) {
+      try {
+        const preExisting = await canonicalSubmissionAdapter.getSubmission(submissionId, 'caseworker');
+        if (preExisting?.status === 'success' && preExisting.data) {
+          prePatchRecord = preExisting.data;
+        }
+      } catch {
+        // Non-fatal safeguard if upstream read unavailable prior to update
+      }
+    }
+
+    const wasApprovedBeforePatch = prePatchRecord
+      ? deriveApprovalState(prePatchRecord) === 'approved'
+      : false;
+
     const result = await canonicalSubmissionAdapter.updateSubmission({
       submissionId,
       patch: patchPayload,
       expectedVersion: patchPayload.expectedVersion,
       idempotencyKey,
+      actorId: scope.userId,
+      actorRole: scope.role,
       requestId,
     });
 
@@ -583,13 +628,13 @@ export async function PATCH(
         {
           status: 'error',
           code: 'CONCURRENCY_CONFLICT',
-          message: 'The record has been updated by another caseworker. Please refresh before saving.',
+          message: 'The record has been updated by another field worker. Please refresh before saving.',
           currentVersion: result.currentVersion,
           expectedVersion: result.expectedVersion,
           resolutionPath: 'REFRESH_AND_MERGE',
           requestId,
         },
-        { status: 409 }
+        { status: 409, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -601,7 +646,7 @@ export async function PATCH(
           message: result.message || 'Error updating record',
           requestId,
         },
-        { status: result.statusCode || 502 }
+        { status: result.statusCode || 502, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -618,6 +663,27 @@ export async function PATCH(
       details: `Record ${submissionId} updated by ${scope.name || scope.userId} (${scope.role}). Fields: ${Object.keys(patchPayload).filter((k) => k !== 'expectedVersion').join(', ')}. Version: ${result.version || patchPayload.expectedVersion + 1}`,
     });
 
+    const postPatchRecord = {
+      ...(prePatchRecord || {}),
+      ...(result.data || {}),
+      ...patchPayload,
+    };
+    const isApprovedAfterPatch = deriveApprovalState(postPatchRecord) === 'approved';
+    let notificationDispatch: Awaited<ReturnType<typeof dispatchChildApprovalBankNotifications>> | null = null;
+
+    if (isApprovalUpdateRequested && !wasApprovedBeforePatch && isApprovedAfterPatch) {
+      try {
+        notificationDispatch = await dispatchChildApprovalBankNotifications({
+          submissionId,
+          updatedRecord: postPatchRecord,
+          actorId: scope.userId,
+          actorName: scope.name,
+        });
+      } catch (notifyErr: any) {
+        console.warn('[APPROVAL_NOTIFICATION] Dispatch error (non-fatal):', notifyErr?.message || notifyErr);
+      }
+    }
+
     const finalSyncStatus = result.syncStatus || (result.sheetSyncCompleted ? 'SYNCED' : 'PENDING_SHEET_SYNC');
     const syncMessage = finalSyncStatus === 'SYNCED'
       ? 'Record updated and synced to Google Sheets.'
@@ -628,6 +694,16 @@ export async function PATCH(
         status: 'success',
         syncStatus: finalSyncStatus,
         message: syncMessage,
+        ...(notificationDispatch
+          ? {
+              approvalNotifications: {
+                triggered: notificationDispatch.triggered,
+                attemptedCount: notificationDispatch.attemptedCount,
+                sentCount: notificationDispatch.sentCount,
+                failedCount: notificationDispatch.failedCount,
+              },
+            }
+          : {}),
         data: {
           ...(result.data || {}),
           remoteSubmissionId: result.remoteSubmissionId || submissionId,
@@ -643,7 +719,7 @@ export async function PATCH(
         updatedAt: result.updatedAt || new Date().toISOString(),
         requestId,
       },
-      { status: 200 }
+      { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: any) {
     logServerError('PATCH /api/submissions/[submissionId]', err, { requestId });
@@ -821,7 +897,7 @@ export async function DELETE(
         reason: effectiveReason,
         message: `Record ${submissionId} soft-deleted successfully`,
       },
-      { status: 200 }
+      { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: any) {
     console.error('DELETE /api/submissions/[submissionId] error:', err);

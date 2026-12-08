@@ -37,9 +37,9 @@ const STORY_STEPS: readonly StoryStep[] = [
     badge: 'Step 1 of 7',
     badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
     icon: <FileText className="w-4 h-4 text-emerald-700" />,
-    fieldState: 'Draft intake in progress',
+    fieldState: 'Draft survey in progress',
     networkState: 'offline',
-    description: 'Caseworker enters multi-dimensional observations for nutrition, schooling, and household stability directly during a home visit.',
+    description: 'Field worker enters multi-dimensional observations for nutrition, schooling, and household stability directly during a home visit.',
     reassurance: 'Structured input forms prevent ambiguous notes and standardize field observations.',
   },
   {
@@ -73,7 +73,7 @@ const STORY_STEPS: readonly StoryStep[] = [
     fieldState: 'Complete local record accessible',
     networkState: 'offline',
     description: 'Existing beneficiary histories and today’s active cases remain fully readable and editable without spinning wheels or error alerts.',
-    reassurance: 'Caseworkers are never locked out of ongoing interviews.',
+    reassurance: 'Field workers are never locked out of ongoing interviews.',
   },
   {
     step: 5,
@@ -357,7 +357,7 @@ export function ConnectedCareStory() {
                     <div className="text-[11px] font-mono text-slate-500">Triage Pipeline Status:</div>
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-mono text-slate-500">Case Intake:</span>
+                        <span className="font-mono text-slate-500">Child Record:</span>
                         <span className="font-bold font-mono text-slate-800">#REC-0042 (Aanya K.)</span>
                       </div>
                       <div className="flex items-center justify-between text-xs">

@@ -135,7 +135,7 @@ export class AIMultimodalGateway {
       classificationSource: 'DETERMINISTIC_RULES',
       reviewEscalationPath: 'CSC_CASEWORKER_REVIEW',
       specificGuidance: {
-        en: 'Automated quality assessment is currently unavailable. The document will be reviewed manually by a caseworker.',
+        en: 'Automated quality assessment is currently unavailable. The document will be reviewed manually by a field worker.',
         hi: 'स्वचालित गुणवत्ता जांच वर्तमान में अनुपलब्ध है। कार्यकर्ता द्वारा दस्तावेज़ की मैन्युअल समीक्षा की जाएगी।',
         mr: 'स्वयंचलित गुणवत्ता तपासणी सध्या अनुपलब्ध आहे. कार्यकर्त्याद्वारे कागदपत्राची व्यक्तिशः पडताळणी केली जाईल.',
       },
@@ -783,5 +783,185 @@ Return strictly JSON adhering to DocumentVisionQAResult schema:
     if (/[\u0980-\u09FF]/.test(text)) return 'bn';
 
     return fallbackLang;
+  }
+
+  // ==========================================================================
+  // 5. Air-Gapped Local Ollama + Google ADK Loopback Gateway (Childcare Copilot)
+  // ==========================================================================
+
+  public static assertLoopbackEndpoint(rawUrl: string): URL {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
+      throw new Error(`Air-gap policy violation: non-loopback endpoint rejected (${parsed.hostname})`);
+    }
+    return parsed;
+  }
+
+  public static async probeAirGappedHealth(options?: {
+    adkBaseUrl?: string;
+    ollamaBaseUrl?: string;
+    timeoutMs?: number;
+  }): Promise<{
+    mode: 'air_gapped_adk' | 'air_gapped_ollama' | 'offline_deterministic';
+    adkReachable: boolean;
+    ollamaReachable: boolean;
+    airGappedOnly: boolean;
+    modelId: string;
+    privacyPolicy: string;
+  }> {
+    const airGappedOnly = (process.env.AIR_GAPPED_AI_ONLY ?? 'true').toLowerCase() !== 'false';
+    const adkBaseUrl = (options?.adkBaseUrl || process.env.ADK_API_BASE || 'http://127.0.0.1:8000').trim();
+    const ollamaBaseUrl = (options?.ollamaBaseUrl || process.env.OLLAMA_API_BASE || 'http://127.0.0.1:11434').trim();
+    const timeoutMs = options?.timeoutMs ?? 1200;
+
+    if (airGappedOnly) {
+      AIMultimodalGateway.assertLoopbackEndpoint(adkBaseUrl);
+      AIMultimodalGateway.assertLoopbackEndpoint(ollamaBaseUrl);
+    }
+
+    let adkReachable = false;
+    let ollamaReachable = false;
+
+    const tryProbe = async (url: string): Promise<boolean> => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const res = await fetch(url, { method: 'GET', cache: 'no-store', signal: controller.signal });
+        clearTimeout(timer);
+        return res.ok;
+      } catch {
+        return false;
+      }
+    };
+
+    [adkReachable, ollamaReachable] = await Promise.all([
+      tryProbe(`${adkBaseUrl}/list-apps`),
+      tryProbe(`${ollamaBaseUrl}/api/tags`),
+    ]);
+
+    const mode = adkReachable
+      ? 'air_gapped_adk'
+      : ollamaReachable
+        ? 'air_gapped_ollama'
+        : 'offline_deterministic';
+
+    return {
+      mode,
+      adkReachable,
+      ollamaReachable,
+      airGappedOnly,
+      modelId: process.env.OLLAMA_MODEL || 'qwen3:8b',
+      privacyPolicy: PrivacyFilter.validateProviderCompliance('OLLAMA_ADK').policy,
+    };
+  }
+
+  public static async synthesizeAirGappedNarrative(params: {
+    userQuery: string;
+    deterministicSummary: string;
+    userId: string;
+    sessionId: string;
+    adkBaseUrl?: string;
+    ollamaBaseUrl?: string;
+    timeoutMs?: number;
+  }): Promise<{
+    text: string | null;
+    engine: 'air_gapped_adk' | 'air_gapped_ollama' | 'offline_deterministic';
+  }> {
+    const airGappedOnly = (process.env.AIR_GAPPED_AI_ONLY ?? 'true').toLowerCase() !== 'false';
+    const adkBaseUrl = (params.adkBaseUrl || process.env.ADK_API_BASE || 'http://127.0.0.1:8000').trim();
+    const ollamaBaseUrl = (params.ollamaBaseUrl || process.env.OLLAMA_API_BASE || 'http://127.0.0.1:11434').trim();
+    const timeoutMs = params.timeoutMs ?? 6000;
+
+    if (airGappedOnly) {
+      AIMultimodalGateway.assertLoopbackEndpoint(adkBaseUrl);
+      AIMultimodalGateway.assertLoopbackEndpoint(ollamaBaseUrl);
+    }
+
+    const scrubbedQuery = PrivacyFilter.scrubTextForInference(params.userQuery);
+    const scrubbedContext = PrivacyFilter.scrubTextForInference(params.deterministicSummary);
+    const promptText =
+      `You are the Alliance India Childcare Intelligence Copilot.\n` +
+      `Summarize strictly from the computed facts below. NEVER invent counts or unmask PII.\n\n` +
+      `USER_QUERY:\n${scrubbedQuery}\n\nVERIFIED_TOOL_FACTS:\n${scrubbedContext}`;
+
+    // 1. Try local Google ADK sidecar first
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      await fetch(
+        `${adkBaseUrl}/apps/childcare_intake_agent/users/${encodeURIComponent(params.userId)}/sessions/${encodeURIComponent(params.sessionId)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+          cache: 'no-store',
+          signal: controller.signal,
+        }
+      ).catch(() => null);
+
+      const adkRes = await fetch(`${adkBaseUrl}/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: 'childcare_intake_agent',
+          userId: params.userId,
+          sessionId: params.sessionId,
+          newMessage: { role: 'user', parts: [{ text: promptText }] },
+        }),
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (adkRes.ok) {
+        const events = (await adkRes.json()) as Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        const lastText = [...events]
+          .reverse()
+          .flatMap((e) => e.content?.parts ?? [])
+          .find((p) => typeof p.text === 'string' && p.text.trim().length > 0)?.text;
+        if (lastText) {
+          return {
+            text: PrivacyFilter.scrubTextForInference(lastText),
+            engine: 'air_gapped_adk',
+          };
+        }
+      }
+    } catch {
+      // Fallback to direct loopback Ollama
+    }
+
+    // 2. Try direct loopback Ollama
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const model = process.env.OLLAMA_MODEL || 'qwen3:8b';
+      const ollamaRes = await fetch(`${ollamaBaseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          prompt: promptText,
+          stream: false,
+          options: { temperature: 0.1 },
+        }),
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (ollamaRes.ok) {
+        const data = (await ollamaRes.json()) as { response?: string };
+        if (data.response && data.response.trim()) {
+          return {
+            text: PrivacyFilter.scrubTextForInference(data.response.trim()),
+            engine: 'air_gapped_ollama',
+          };
+        }
+      }
+    } catch {
+      // Fallback gracefully to offline deterministic mode
+    }
+
+    return { text: null, engine: 'offline_deterministic' };
   }
 }

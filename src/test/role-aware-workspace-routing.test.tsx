@@ -72,7 +72,7 @@ describe('Workstream A: Role-Aware Workspace Routing & Navigation Isolation', ()
     expect(linelistLinks.length).toBeGreaterThanOrEqual(1);
     expect(linelistLinks[0].getAttribute('href')).toBe('/supervisor/assessments');
     expect(screen.getByRole('link', { name: /Analytics/i })).toBeDefined();
-    expect(screen.getByRole('link', { name: /Field Workers/i })).toBeDefined();
+    expect(screen.queryByRole('link', { name: /Field Workers/i })).toBeNull();
 
     // Field-worker Forms tab and Outbox badge MUST NOT be displayed
     expect(screen.queryByRole('link', { name: /^Forms$/i })).toBeNull();

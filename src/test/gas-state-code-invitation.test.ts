@@ -160,7 +160,11 @@ describe('Google Apps Script Staff Access -> State Code Invitation Menu, Modal, 
                       .replace('<?!= adminContactsJson ?>', tpl.adminContactsJson)
                       .replace('<?!= initialLoadErrorJson ?>', tpl.initialLoadErrorJson)
                       .replace("<?= activeSenderHint || 'Google Workspace Admin' ?>", tpl.activeSenderHint || 'Google Workspace Admin')
-                  : dialogHtmlRaw.replace('<?!= stateCatalogJson ?>', tpl.stateCatalogJson);
+                      .replace('<?= typeof initialMode !== "undefined" ? initialMode : "" ?>', tpl.initialMode || '')
+                  : dialogHtmlRaw
+                      .replace('<?!= stateCatalogJson ?>', tpl.stateCatalogJson)
+                      .replace("<?= activeSenderHint || 'Google Workspace Admin' ?>", tpl.activeSenderHint || 'Google Workspace Admin')
+                      .replace('<?= typeof initialMode !== "undefined" ? initialMode : "" ?>', tpl.initialMode || '');
               const out: any = {
                 _width: 0,
                 _height: 0,
@@ -212,23 +216,32 @@ describe('Google Apps Script Staff Access -> State Code Invitation Menu, Modal, 
       canonicalName: string;
       lgdCode: string;
       lgdNumericCode: string;
+      stateGateCode: string;
       isoCode: string;
     }>;
 
     expect(gasCatalog).toHaveLength(36);
     expect(gasCatalog.map((s) => s.canonicalName)).toEqual(STATE_CATALOG.map((s) => s.canonicalName));
     expect(gasCatalog.map((s) => s.lgdNumericCode)).toEqual(STATE_CATALOG.map((s) => s.lgdNumericCode));
+    expect(gasCatalog.map((s) => s.stateGateCode)).toEqual(STATE_CATALOG.map((s) => s.stateGateCode));
+    expect(gasCatalog.every((s) => !s.stateGateCode.includes('0') && /^1[1-9]{2}$/.test(s.stateGateCode))).toBe(true);
     expect(gasCatalog.map((s) => s.isoCode)).toEqual(STATE_CATALOG.map((s) => s.isoCode));
   });
 
-  it('adds onOpen Staff Access -> State Code Invitation and Send Administration Access Code menu items without leaks', () => {
+  it('adds upgraded 5-item onOpen Staff Access menu while preserving all Childcare Phase 3 Admin audit/governance items', () => {
     sandbox.onOpen({});
-    expect(menusCreated.map((m) => m.title)).toContain('Childcare Phase 3 Admin');
+    const adminMenu = menusCreated.find((m) => m.title === 'Childcare Phase 3 Admin');
+    expect(adminMenu).toBeDefined();
+    expect(adminMenu?.items).toHaveLength(9);
+
     const staffMenu = menusCreated.find((m) => m.title === 'Staff Access');
     expect(staffMenu).toBeDefined();
     expect(staffMenu?.items).toEqual([
-      { label: 'State Code Invitation', fn: 'menuOpenStateCodeInvitation' },
-      { label: 'Send Administration Access Code', fn: 'menuOpenAdminAccessModal' },
+      { label: 'Administration: Preview Launch Welcome Email', fn: 'menuOpenAdminAccessPreview' },
+      { label: 'Administration: Send Launch Welcome Email', fn: 'menuOpenAdminAccessModal' },
+      { label: 'State Team: Preview State Welcome Email', fn: 'menuOpenStateWelcomePreview' },
+      { label: 'State Team: Send State Welcome Email', fn: 'menuOpenStateCodeInvitation' },
+      { label: 'View Invitation / Delivery Log', fn: 'menuViewInvitationDeliveryLog' },
     ]);
   });
 
@@ -266,19 +279,19 @@ describe('Google Apps Script Staff Access -> State Code Invitation Menu, Modal, 
     // Dropdown has blank option + all 36 States/UTs
     expect(stateEl.options).toHaveLength(37);
 
-    // Selecting Maharashtra shows LGD 027; selecting Ladakh shows 037; selecting Lakshadweep shows 031
+    // Selecting Maharashtra shows zero-free PIN 147; selecting Ladakh shows 158; selecting Lakshadweep shows 152
     expect(numericEl.textContent?.trim()).toBe('---');
     stateEl.value = 'Maharashtra';
     stateEl.dispatchEvent(new dom.window.Event('change'));
-    expect(numericEl.textContent?.trim()).toBe('027');
+    expect(numericEl.textContent?.trim()).toBe('147');
 
     stateEl.value = 'Ladakh';
     stateEl.dispatchEvent(new dom.window.Event('change'));
-    expect(numericEl.textContent?.trim()).toBe('037');
+    expect(numericEl.textContent?.trim()).toBe('158');
 
     stateEl.value = 'Lakshadweep';
     stateEl.dispatchEvent(new dom.window.Event('change'));
-    expect(numericEl.textContent?.trim()).toBe('031');
+    expect(numericEl.textContent?.trim()).toBe('152');
 
     // Mock google.script.run in modal DOM & verify client validation + submit + success status update
     const serverCalls: any[] = [];
@@ -308,9 +321,12 @@ describe('Google Apps Script Staff Access -> State Code Invitation Menu, Modal, 
     expect(serverCalls).toHaveLength(0);
 
     // Valid submit passes clean payload, shows success message & quota, and never reveals invite code
+    const orgEl = dom.window.document.getElementById('inviteOrganization') as any;
+    expect(orgEl).not.toBeNull();
     nameEl.value = 'Priya Nair';
     emailEl.value = 'priya.nair@example.org';
     stateEl.value = 'Maharashtra';
+    orgEl.value = 'Partner SR Maharashtra';
     stateEl.dispatchEvent(new dom.window.Event('change'));
     dom.window.document.getElementById('invitationForm')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
 
@@ -323,6 +339,7 @@ describe('Google Apps Script Staff Access -> State Code Invitation Menu, Modal, 
     expect(postedBody.actorEmail).toBe('rajiv.menon@example.org');
     expect(postedBody.recipientEmail).toBe('priya.nair@example.org');
     expect(postedBody.assignedState).toBe('Maharashtra');
+    expect(postedBody.organization).toBe('Partner SR Maharashtra');
     expect(statusEl.className).toContain('success');
     expect(statusEl.textContent).toContain('Remaining MailApp daily quota: 1492');
     expect(statusEl.textContent).not.toMatch(/ALN-/);
@@ -495,5 +512,400 @@ describe('Google Apps Script Staff Access -> State Code Invitation Menu, Modal, 
     const statusEl = doc.getElementById('statusBox')!;
     expect(statusEl.className).toContain('ok');
     expect(statusEl.textContent).toContain('ananya.roy@example.org');
+  });
+
+  it('supports Administration & State welcome preview/batch dispatch handlers and View Invitation / Delivery Log menu', () => {
+    sandbox.UrlFetchApp.fetch = (url: string, options: any) => {
+      fetchCalls.push({ url, options });
+      const body = JSON.parse(options.payload || '{}');
+      if (body.action === 'list') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () =>
+            JSON.stringify({
+              status: 'success',
+              administrators: [{ id: 'lead-rajiv-menon', name: 'Rajiv Menon', email: 'rajiv.menon@example.org' }],
+            }),
+        };
+      }
+      if (body.action === 'preview' || body.action === 'preview_welcome') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () =>
+            JSON.stringify({
+              status: 'success',
+              preview: {
+                roleLabel: body.assignedState ? `${body.assignedState} State Team` : 'Administration',
+                subject: 'Launch Welcome Preview',
+                html: '<p>Preview</p>',
+                signInUrl: 'https://csc-staging.example.run.app/leadership/login',
+                recipients: [{ email: 'rajiv.menon@example.org', hasRecentDuplicate: false }],
+              },
+            }),
+        };
+      }
+      if (body.action === 'list_recipients') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () =>
+            JSON.stringify({
+              status: 'success',
+              stateName: 'Maharashtra',
+              stateIsoCode: 'MH',
+              stateGateCode: '147',
+              recipients: [
+                { id: 'r1', name: 'Priya', email: 'priya@example.org', sourceStatus: 'APPROVED', eligibleForWelcome: true },
+              ],
+            }),
+        };
+      }
+      if (body.action === 'delivery_log') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({ status: 'success', records: [{ id: 'w1' }] }),
+        };
+      }
+      return {
+        getResponseCode: () => 200,
+        getContentText: () =>
+          JSON.stringify({
+            status: 'success',
+            sentCount: 1,
+            failedCount: 0,
+            skippedDuplicateCount: 0,
+            outcomes: [
+              { recipientEmail: 'priya@example.org', recipientName: 'Priya', status: 'SENT', attemptNumber: 1 },
+            ],
+          }),
+      };
+    };
+
+    sandbox.menuOpenAdminAccessPreview();
+    sandbox.menuOpenStateWelcomePreview();
+    expect(shownDialogs).toHaveLength(2);
+    expect(shownDialogs[0].title).toBe('Administration: Preview Launch Welcome Email');
+    expect(shownDialogs[1].title).toBe('State Team: Preview State Welcome Email');
+
+    const adminPreviewRes = sandbox.submitAdminAccessPreview({
+      targets: [{ email: 'rajiv.menon@example.org', id: 'lead-rajiv-menon' }],
+    });
+    expect(adminPreviewRes.ok).toBe(true);
+
+    const stateRecipRes = sandbox.fetchStateWelcomeRecipients('Maharashtra');
+    expect(stateRecipRes.ok).toBe(true);
+    expect(stateRecipRes.stateGateCode).toBe('147');
+
+    const stateSendRes = sandbox.submitStateWelcomeDispatch({
+      assignedState: 'Maharashtra',
+      targetEmails: ['priya@example.org'],
+      confirmedPreview: true,
+    });
+    expect(stateSendRes.ok).toBe(true);
+    expect(stateSendRes.sentCount).toBe(1);
+
+    const logRes = sandbox.menuViewInvitationDeliveryLog();
+    expect(logRes.ok).toBe(true);
+    expect(logRes.sheetName).toBe('Invitation Log');
+    expect(logRes.rowCount).toBeGreaterThanOrEqual(1);
+    const dump = JSON.stringify(sheetTabs['Invitation Log']);
+    expect(dump).not.toContain(scriptProperties.SHEET_INVITATION_BRIDGE_SECRET);
+  });
+
+  it('includes email input bars on both AdminAccessDialog and StateInvitationDialog and builds hidden comic _State_Codes sheet with column spacers', () => {
+    expect(adminDialogHtmlRaw).toContain('id="adminEmailInput"');
+    expect(adminDialogHtmlRaw).toContain('id="addAdminEmailBtn"');
+    expect(adminDialogHtmlRaw).toContain('id="adminCustomChips"');
+    expect(dialogHtmlRaw).toContain('id="welcomeNameInput"');
+    expect(dialogHtmlRaw).toContain('id="welcomeEmailInput"');
+    expect(dialogHtmlRaw).toContain('id="addWelcomeEmailBtn"');
+    expect(dialogHtmlRaw).toContain('id="welcomeCustomChips"');
+
+    const tabs: Record<string, { hidden: boolean; fontFamilies: string[]; widths: Record<number, number>; grid: string[][] }> = {};
+    const makeTrackedSheet = (name: string) => {
+      const state = {
+        hidden: false,
+        fontFamilies: [] as string[],
+        widths: {} as Record<number, number>,
+        grid: [] as string[][],
+      };
+      tabs[name] = state;
+      return {
+        getName: () => name,
+        hideSheet: () => { state.hidden = true; },
+        isSheetHidden: () => state.hidden,
+        setHiddenGridlines: () => {},
+        setTabColor: () => {},
+        setFrozenRows: () => {},
+        clear: () => {},
+        setColumnWidth: (col: number, w: number) => { state.widths[col] = w; },
+        setRowHeight: () => {},
+        protect: () => ({ setWarningOnly: () => {}, setDescription: () => {} }),
+        getRange: () => ({
+          setValues: (vals: string[][]) => { state.grid = vals; },
+          setNumberFormat: () => {},
+          setBackground: () => {},
+          setFontFamily: (f: string) => { state.fontFamilies.push(f); },
+          setFontSize: () => {},
+          setFontColor: () => {},
+          setFontWeight: () => {},
+          setFontStyle: () => {},
+          setHorizontalAlignment: () => {},
+          setVerticalAlignment: () => {},
+          setWrap: () => {},
+          setBorder: () => {},
+          merge: () => {},
+        }),
+      };
+    };
+
+    const customSpreadsheet = {
+      getSheetByName: (name: string) => (tabs[name] ? { ...tabs[name], getName: () => name } : null),
+      insertSheet: (name: string) => makeTrackedSheet(name),
+    };
+
+    sandbox.buildHiddenStateCodesDirectory_(customSpreadsheet);
+
+    const dirTab = tabs._State_Codes;
+    expect(dirTab).toBeDefined();
+    expect(dirTab.hidden).toBe(true);
+    expect(dirTab.fontFamilies).toContain('Comic Neue');
+
+    // Spacer columns A(1), C(3), E(5), G(7), I(9), K(11), M(13), O(15), Q(17), S(19) must exist and stay empty across data rows
+    for (const spacerCol of [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]) {
+      expect(dirTab.widths[spacerCol]).toBeGreaterThanOrEqual(20);
+      for (let r = 4; r < dirTab.grid.length - 1; r++) {
+        expect(dirTab.grid[r][spacerCol - 1]).toBe('');
+      }
+    }
+
+    // All 6 geographic zone headers and all 36 canonical Gate PINs appear in plain text without duplicate gaps
+    const flattened = dirTab.grid.flat().join(' | ');
+    for (const zone of ['NORTH INDIA', 'WEST & CENTRAL INDIA', 'SOUTH INDIA', 'EAST INDIA', 'NORTH-EAST INDIA', 'UNION TERRITORIES']) {
+      expect(flattened).toContain(zone);
+    }
+    expect(flattened).toContain('Maharashtra');
+    expect(flattened).toContain('147');
+    expect(flattened).toContain('Jammu and Kashmir');
+    expect(flattened).toContain('111');
+    expect(flattened).toContain('Ladakh');
+    expect(flattened).toContain('158');
+    expect(flattened).toContain('Dadra and Nagar Haveli and Daman and Diu');
+    expect(flattened).toContain('159');
+
+    // Zero-free _State_Codes banner B3 guides coordinators to Numbered Heart (/app) or /staff/state/<iso> with zero zeros
+    expect(dirTab.grid[2][1]).toContain('Zero-Free State Gate Codes');
+    expect(dirTab.grid[2][1]).toContain('Numbered Heart');
+    expect(dirTab.grid[2][1]).toContain('/staff/state/<iso>');
+    expect(dirTab.grid[2][1]).not.toContain('Staff Access');
+    expect(flattened).not.toContain('027');
+    expect(flattened).not.toContain('001');
+  });
+
+  it('propagates OAuth Required permissions errors for consent prompt, resolves consumer @gmail userinfo via ScriptApp token, and never disables Admin dropdown', () => {
+    sandbox.Session.getActiveUser = () => {
+      throw new Error(
+        'Exception: You do not have permission to call Session.getActiveUser. Required permissions: https://www.googleapis.com/auth/userinfo.email'
+      );
+    };
+    expect(() => sandbox.menuOpenAdminAccessModal()).toThrow(/Required permissions: https:\/\/www\.googleapis\.com\/auth\/userinfo\.email/);
+    expect(() => sandbox.menuOpenStateCodeInvitation()).toThrow(/Required permissions: https:\/\/www\.googleapis\.com\/auth\/userinfo\.email/);
+
+    // Once consented, if Session.getActiveUser().getEmail() returns '' (consumer @gmail container quirk), ScriptApp token userinfo resolves caller without using getEffectiveUser
+    sandbox.Session.getActiveUser = () => ({ getEmail: () => '' });
+    effectiveUserEmail = 'owner.spoof@example.org';
+    sandbox.ScriptApp = { getOAuthToken: () => 'live-oauth-token' };
+    sandbox.UrlFetchApp.fetch = (url: string, opts: any) => {
+      fetchCalls.push({ url, options: opts });
+      if (url === 'https://www.googleapis.com/oauth2/v2/userinfo') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({ email: 'caller.verified@gmail.com', verified_email: true }),
+        };
+      }
+      return {
+        getResponseCode: () => 200,
+        getContentText: () => JSON.stringify({ status: 'success', administrators: [] }),
+      };
+    };
+
+    sandbox.menuOpenAdminAccessModal();
+    expect(shownDialogs).toHaveLength(1);
+    const dom = new JSDOM(shownDialogs[0].html, { runScripts: 'dangerously' });
+    const selectEl = dom.window.document.getElementById('adminSelect') as HTMLSelectElement;
+    expect(selectEl.disabled).toBe(false);
+    expect(fetchCalls[0].url).toBe('https://www.googleapis.com/oauth2/v2/userinfo');
+    expect(JSON.parse(fetchCalls[1].options.payload).actorEmail).toBe('caller.verified@gmail.com');
+    expect(JSON.parse(fetchCalls[1].options.payload).actorEmail).not.toBe('owner.spoof@example.org');
+  });
+
+  it('supports WEBHOOK_SECRET-authenticated checkBridgeConfig and setBridgeProperties without leaking secrets', () => {
+    sandbox.ContentService = {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (text: string) => ({
+        getContentText: () => text,
+        setMimeType() {
+          return this;
+        },
+      }),
+    };
+    scriptProperties.APP_ENV = 'production';
+    scriptProperties.TARGET_SPREADSHEET_ID = '1tg1ROn5TbOumuCvpSlxG7OxhayYodnmoiA7qMPkbXfA';
+    scriptProperties.ROOT_DOCUMENTS_FOLDER_ID = 'folder-test';
+    delete scriptProperties.APP_BASE_URL;
+    delete scriptProperties.SHEET_INVITATION_BRIDGE_SECRET;
+
+    const invokeDoPost = (body: Record<string, any>) => {
+      const res = sandbox.doPost({ postData: { contents: JSON.stringify(body) } });
+      return JSON.parse(res.getContentText());
+    };
+
+    const unauth = invokeDoPost({ secret: 'wrong-secret', action: 'checkBridgeConfig' });
+    expect(unauth.code).toBe('UNAUTHORIZED');
+
+    const beforeCfg = invokeDoPost({ secret: scriptProperties.WEBHOOK_SECRET, action: 'checkBridgeConfig' });
+    expect(beforeCfg.status).toBe('success');
+    expect(beforeCfg.bridgeValid).toBe(false);
+
+    const newBridgeSecret = 'updated-bridge-secret-32-chars-minimum-ok!';
+    const updated = invokeDoPost({
+      secret: scriptProperties.WEBHOOK_SECRET,
+      action: 'setBridgeProperties',
+      appBaseUrl: 'https://childcare.allianceindia.org/',
+      sheetInvitationBridgeSecret: newBridgeSecret,
+    });
+    expect(updated.status).toBe('success');
+    expect(updated.appBaseUrl).toBe('https://childcare.allianceindia.org');
+    expect(updated.bridgeValid).toBe(true);
+    expect(JSON.stringify(updated)).not.toContain(newBridgeSecret);
+    expect(JSON.stringify(updated)).not.toContain(scriptProperties.WEBHOOK_SECRET);
+
+    // Verify Admin & State Add-Member controls match exact app signup fields
+    expect(adminDialogHtmlRaw).toContain('id="newAdminName"');
+    expect(adminDialogHtmlRaw).toContain('id="newAdminEmail"');
+    expect(adminDialogHtmlRaw).toContain('id="newAdminTitle"');
+    expect(adminDialogHtmlRaw).toContain('id="createAdminBtn"');
+    expect(dialogHtmlRaw).toContain('id="stWorkEmail"');
+    expect(dialogHtmlRaw).toContain('id="stFirstName"');
+    expect(dialogHtmlRaw).toContain('id="stLastName"');
+    expect(dialogHtmlRaw).toContain('id="stMemberState"');
+    expect(dialogHtmlRaw).toContain('id="stOrganization"');
+    expect(dialogHtmlRaw).toContain('id="createStateMemberBtn"');
+  });
+
+  it('prevents circular ScriptLock deadlock during email sends and applies bounded retry + sanitized error surfacing', () => {
+    sandbox.ContentService = {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (text: string) => ({
+        getContentText: () => text,
+        setMimeType() {
+          return this;
+        },
+      }),
+    };
+    const sentMailCalls: any[] = [];
+    sandbox.MailApp = {
+      getRemainingDailyQuota: () => 1400,
+      sendEmail: (opts: any) => sentMailCalls.push(opts),
+    };
+    scriptProperties.EMAIL_DISPATCH_ENABLED = 'true';
+    scriptProperties.DISPATCH_SECRET = 'mock-dispatch-secret-min-32-chars!!';
+
+    let currentlyLocked = false;
+    let tryLockCalls = 0;
+    let releaseLockCalls = 0;
+    let lockHeldDuringFetch = false;
+    let nestedDoPostResult: any = null;
+
+    sandbox.LockService = {
+      getScriptLock: () => ({
+        tryLock: () => {
+          tryLockCalls++;
+          // Simulate lock contention on stateful actions while proving stateless email dispatch
+          // in doPost NEVER touches ScriptLock, and appendInvitationLogRow_ does lock locally.
+          currentlyLocked = true;
+          return true;
+        },
+        releaseLock: () => {
+          releaseLockCalls++;
+          currentlyLocked = false;
+        },
+      }),
+    };
+
+    sandbox.UrlFetchApp.fetch = (url: string, options: any) => {
+      fetchCalls.push({ url, options });
+      lockHeldDuringFetch = lockHeldDuringFetch || currentlyLocked;
+      // Simulate Cloud Run immediately calling GAS doPost(send_transactional_email) while request is in-flight
+      const rawRes = sandbox.doPost({
+        postData: {
+          contents: JSON.stringify({
+            action: 'send_transactional_email',
+            secret: scriptProperties.DISPATCH_SECRET,
+            recipient: 'invitee@example.org',
+            otp: 'ALN-MH-1234-5678',
+            subject: 'State Team Access Invitation — Maharashtra',
+            html: '<p>Welcome</p>',
+            text: 'Welcome',
+          }),
+        },
+      });
+      nestedDoPostResult = JSON.parse(rawRes.getContentText());
+      return {
+        getResponseCode: () => 201,
+        getContentText: () => JSON.stringify(nextFetchResponse.body),
+      };
+    };
+
+    const sendRes = sandbox.submitStateCodeInvitation({
+      recipientName: 'Priya Nair',
+      recipientEmail: 'priya.nair@example.org',
+      assignedState: 'Maharashtra',
+    });
+
+    expect(sendRes.ok).toBe(true);
+    expect(lockHeldDuringFetch).toBe(false);
+    expect(nestedDoPostResult).toMatchObject({ success: true });
+    expect(sentMailCalls).toHaveLength(1);
+    // Only appendInvitationLogRow_ acquires & releases ScriptLock once (doPost email path never touched lock)
+    expect(tryLockCalls).toBe(1);
+    expect(releaseLockCalls).toBe(1);
+
+    // Bounded retry on transient UrlFetchApp error (idempotent read succeeds on retry)
+    let listAttempts = 0;
+    sandbox.Utilities.sleep = () => {};
+    sandbox.UrlFetchApp.fetch = (url: string, options: any) => {
+      fetchCalls.push({ url, options });
+      listAttempts++;
+      if (listAttempts === 1) {
+        throw new Error('Address unavailable: transient network reset');
+      }
+      return {
+        getResponseCode: () => 200,
+        getContentText: () =>
+          JSON.stringify({
+            status: 'success',
+            administrators: [{ id: 'lead-1', name: 'Farid Sayyed', email: 'faridsayyed1010@gmail.com' }],
+          }),
+      };
+    };
+
+    shownDialogs = [];
+    sandbox.menuOpenAdminAccessDialog_('send', 'Retry Test');
+    expect(listAttempts).toBe(2);
+    expect(shownDialogs).toHaveLength(1);
+    expect(shownDialogs[0].html).toContain('faridsayyed1010@gmail.com');
+
+    // Sanitized exception surfacing when all attempts fail (strips secret/ALN tokens)
+    sandbox.UrlFetchApp.fetch = () => {
+      throw new Error('Upstream reset ?secret=super-secret-value&token=ALN-MH-9999-1111');
+    };
+    const previewErr = sandbox.submitAdminAccessPreview({
+      targets: [{ email: 'faridsayyed1010@gmail.com', id: 'lead-1' }],
+    });
+    expect(previewErr.ok).toBe(false);
+    expect(previewErr.message).toContain('Unable to render Administration email preview.');
+    expect(previewErr.message).toContain('Upstream reset');
+    expect(previewErr.message).not.toContain('super-secret-value');
+    expect(previewErr.message).not.toContain('ALN-MH-9999-1111');
   });
 });

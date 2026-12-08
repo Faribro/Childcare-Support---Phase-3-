@@ -261,10 +261,13 @@ function handleReportEmailDelivery_(payload, requestId) {
     return errorResponse_(attachmentValidation.error, 'VALIDATION_ERROR', 400, requestId);
   }
 
-  // 5. Honest MailApp daily quota check
+  // 5. Honest MailApp daily quota check & logging
   var remainingQuota = 0;
   try {
     remainingQuota = MailApp.getRemainingDailyQuota();
+    if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+      Logger.log('[EMAIL_QUOTA] action=sendReportEmail quotaBefore=' + remainingQuota);
+    }
   } catch (qErr) {
     Logger.log('Could not read MailApp quota: ' + qErr);
   }
@@ -311,16 +314,41 @@ function handleReportEmailDelivery_(payload, requestId) {
     blobs.push(blob);
   }
 
-  // 8. Dispatch email via MailApp
+  // 8. Dispatch email via MailApp with multipart text/html + stable sender name + Reply-To
   var messageId = 'gas-mail-' + Utilities.getUuid();
+  var spamNote = "Can't find this email? Check your spam or junk folder and mark it Not spam.";
+  var finalHtml = summaryHtml.toLowerCase().indexOf('not spam') !== -1
+    ? summaryHtml
+    : (summaryHtml + '<p style="margin-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#475569;">' + spamNote + '</p>');
+  var plainBase = summaryText || summaryHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || 'Report summary attached.';
+  var finalText = plainBase.toLowerCase().indexOf('not spam') !== -1 ? plainBase : (plainBase + '\n\n' + spamNote);
+
+  var reportReplyTo = 'support@allianceindia.org';
+  try {
+    var rpProps = (typeof PropertiesService !== 'undefined' && PropertiesService && typeof PropertiesService.getScriptProperties === 'function')
+      ? PropertiesService.getScriptProperties()
+      : null;
+    var cfgReplyTo = payload.replyTo ||
+      (rpProps && (rpProps.getProperty('REPLY_TO_EMAIL') || rpProps.getProperty('ADMIN_NOTIFICATION_EMAIL'))) ||
+      '';
+    if (cfgReplyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(cfgReplyTo).trim())) {
+      reportReplyTo = String(cfgReplyTo).trim().toLowerCase();
+    } else if (typeof Session !== 'undefined' && Session && typeof Session.getEffectiveUser === 'function') {
+      var eff = Session.getEffectiveUser().getEmail();
+      if (eff && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(eff).trim())) {
+        reportReplyTo = String(eff).trim().toLowerCase();
+      }
+    }
+  } catch (rpErr) {}
 
   try {
     MailApp.sendEmail({
       to: recipientEmail,
       subject: subject,
-      htmlBody: summaryHtml,
-      body: summaryText || 'Report summary attached.',
-      name: 'Alliance India Surveillance Reporting',
+      htmlBody: finalHtml,
+      body: finalText,
+      name: 'Alliance Childcare Support',
+      replyTo: reportReplyTo,
       attachments: blobs
     });
   } catch (sendErr) {
@@ -331,6 +359,12 @@ function handleReportEmailDelivery_(payload, requestId) {
   cache.put(cacheKey, JSON.stringify({ messageId: messageId, acceptedAt: sentAt }), 86400);
 
   var postSendQuota = Math.max(0, remainingQuota - 1);
+  try {
+    postSendQuota = MailApp.getRemainingDailyQuota();
+    if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+      Logger.log('[EMAIL_QUOTA] action=sendReportEmail sent=true quotaAfter=' + postSendQuota);
+    }
+  } catch (qAfterErr) {}
 
   return ContentService.createTextOutput(
     JSON.stringify({

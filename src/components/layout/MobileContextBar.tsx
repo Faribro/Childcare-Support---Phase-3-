@@ -26,7 +26,7 @@ export function MobileContextBar({
       {/* Active Child Reference */}
       <div className="flex items-center space-x-1.5 min-w-0 pr-2">
         <span className="font-mono font-bold text-brand bg-blue-100/70 px-1.5 py-0.5 rounded text-[11px] truncate shrink-0">
-          {artNumber || 'NEW INTAKE'}
+          {artNumber || 'NEW SURVEY'}
         </span>
         {childName && (
           <span className="font-medium text-ink-900 truncate max-w-[120px] xs:max-w-[180px]">

@@ -15,6 +15,11 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import {
+  hasHeartGateUnlocked,
+  HEART_GATE_UNLOCKED_EVENT,
+  ADMIN_GATE_STORAGE_KEY,
+} from '@/lib/auth/heartGate';
 import { getWaitingQueueCount } from '@/lib/db/syncQueueRepository';
 import { LeadershipOtpFlow } from './LeadershipOtpFlow';
 import { StateTeamAuthFlow } from './StateTeamAuthFlow';
@@ -32,7 +37,10 @@ interface UnlockedStateGate {
   state: string;
   lgdNumericCode: string;
   isoCode: string;
+  stateGateToken?: string;
 }
+
+const STATE_GATE_STORAGE_KEY = 'csc_state_gate_token';
 
 export function EvaluationLoginModal({
   isOpen,
@@ -54,17 +62,25 @@ export function EvaluationLoginModal({
   const [gateLoading, setGateLoading] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
   const [unlockedStateGate, setUnlockedStateGate] = useState<UnlockedStateGate | null>(null);
+  const [heartGateUnlocked, setHeartGateUnlocked] = useState(false);
   const gateInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setMounted(true);
+    setHeartGateUnlocked(hasHeartGateUnlocked());
+    if (typeof window === 'undefined') return;
+    const syncHeartGate = () => setHeartGateUnlocked(hasHeartGateUnlocked());
+    window.addEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
+    return () => window.removeEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
   }, []);
 
   useEffect(() => {
     if (isOpen) {
+      const gateReady = hasHeartGateUnlocked();
+      setHeartGateUnlocked(gateReady);
       setSuccessMessage(null);
       setConfirmingLogoutWithUnsent(false);
-      if (requireAccessCodeGate && !isUnlocked && !unlockedStateGate) {
+      if (requireAccessCodeGate && !isUnlocked && !unlockedStateGate && gateReady) {
         setTimeout(() => gateInputRef.current?.focus(), 60);
       }
       if (isUnlocked) {
@@ -108,11 +124,20 @@ export function EvaluationLoginModal({
       }
 
       if (json.mode === 'state_team' && json.data?.state) {
+        const returnedStateToken = json.data?.stateGateToken ?? json.stateGateToken;
+        if (typeof window !== 'undefined' && typeof returnedStateToken === 'string' && returnedStateToken) {
+          try {
+            window.sessionStorage.setItem(STATE_GATE_STORAGE_KEY, returnedStateToken);
+          } catch {
+            // Ignore restricted storage contexts
+          }
+        }
         cosmicSound.playEvaluationUnlock();
         setUnlockedStateGate({
           state: json.data.state,
-          lgdNumericCode: json.data.lgdNumericCode || cleaned,
+          lgdNumericCode: json.data.stateGateCode || json.data.lgdNumericCode || cleaned,
           isoCode: json.data.isoCode || '',
+          stateGateToken: typeof returnedStateToken === 'string' ? returnedStateToken : undefined,
         });
         setActiveTab('state');
         return;
@@ -122,7 +147,7 @@ export function EvaluationLoginModal({
         const returnedGateToken = json.data?.gateToken ?? json.gateToken;
         if (typeof window !== 'undefined' && typeof returnedGateToken === 'string' && returnedGateToken) {
           try {
-            window.sessionStorage.setItem('csc_admin_gate_token', returnedGateToken);
+            window.sessionStorage.setItem(ADMIN_GATE_STORAGE_KEY, returnedGateToken);
           } catch {
             // Non-fatal in restricted/private storage contexts
           }
@@ -184,42 +209,14 @@ export function EvaluationLoginModal({
         className="relative w-full max-w-md my-auto max-h-[min(90vh,680px)] flex flex-col bg-white rounded-3xl shadow-[0_24px_48px_-12px_rgba(7,43,124,0.32)] border border-blue-200/80 overflow-hidden animate-in zoom-in-95 duration-150 motion-reduce:animate-none"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header — Authority Cosmic Sky Gradient */}
-        <div
-          className="relative px-6 py-5 text-white flex items-center justify-between shrink-0 overflow-hidden"
-          style={{
-            background: 'linear-gradient(135deg, #07225E 0%, #0F3E9E 58%, #1E5CC7 100%)',
-          }}
-        >
-          {/* Twinkling star sparkle dots */}
-          <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-30" aria-hidden="true">
-            <circle cx="32" cy="16" r="1.2" fill="#FFFFFF" />
-            <circle cx="110" cy="44" r="1.5" fill="#FEF08A" />
-            <circle cx="280" cy="18" r="1.3" fill="#FFFFFF" />
-            <circle cx="330" cy="48" r="1.5" fill="#BAE6FD" />
-            <path d="M350 14 l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z" fill="#FEF08A" opacity="0.8" />
-          </svg>
-
-          <div className="flex items-center gap-3 relative z-10">
-            <div className="p-2.5 bg-white/15 backdrop-blur-md rounded-2xl border border-white/25 shadow-inner">
-              <Shield className="w-5 h-5 text-sky-200" />
-            </div>
-            <div>
-              <h2 id="eval-login-title" className="text-base font-bold text-white tracking-tight">
-                {unlockedStateGate ? `Staff Access — ${unlockedStateGate.state}` : 'Staff Access'}
-              </h2>
-              <p className="text-xs text-sky-200/80">
-                {unlockedStateGate
-                  ? `${unlockedStateGate.state} State Team • PIN ${unlockedStateGate.lgdNumericCode}`
-                  : requireAccessCodeGate && !isUnlocked
-                    ? 'Enter State Code or Administration Code'
-                    : 'State Team & Administration Access'}
-              </p>
-            </div>
-          </div>
+        {/* Minimal Header */}
+        <div className="bg-white px-6 pt-5 pb-3.5 text-slate-900 border-b border-slate-100 flex items-center justify-between shrink-0">
+          <h2 id="eval-login-title" className="text-base font-bold text-slate-900 tracking-tight">
+            {unlockedStateGate ? `Staff Access — ${unlockedStateGate.state}` : 'Staff Access'}
+          </h2>
           <button
             onClick={onClose}
-            className="text-white/70 hover:text-white p-1.5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer relative z-10"
+            className="text-slate-400 hover:text-slate-700 p-1.5 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"
             aria-label="Close dialog"
           >
             <X className="w-5 h-5" />
@@ -329,6 +326,27 @@ export function EvaluationLoginModal({
                 )}
               </div>
             </div>
+          ) : requireAccessCodeGate && !unlockedStateGate && !heartGateUnlocked ? (
+            <div data-testid="heart-gate-locked-notice" className="space-y-4">
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold">Staff Access Locked Until Heart Unlock</p>
+                  <p>
+                    Tap your 3-digit Administration or State cadence on the numbered Heart on the
+                    main workspace first, or open your state sign-in link (such as{' '}
+                    <code>/staff/state/mh</code>) and enter your 3-digit State Gate Code (no zeros).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           ) : requireAccessCodeGate && !unlockedStateGate ? (
             <form onSubmit={handleGateSubmit} className="space-y-4">
               <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-slate-700 leading-relaxed">
@@ -393,6 +411,11 @@ export function EvaluationLoginModal({
                 <button
                   type="button"
                   onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      try {
+                        window.sessionStorage.removeItem(STATE_GATE_STORAGE_KEY);
+                      } catch {}
+                    }
                     setUnlockedStateGate(null);
                     setGateCode('');
                     setGateError(null);
@@ -407,6 +430,7 @@ export function EvaluationLoginModal({
                 key={unlockedStateGate.lgdNumericCode}
                 lockedState={unlockedStateGate.state}
                 lockedStateCode={unlockedStateGate.lgdNumericCode}
+                stateGateToken={unlockedStateGate.stateGateToken}
                 onSuccess={() => {
                   cosmicSound.playEvaluationUnlock();
                   if (typeof window !== 'undefined') {

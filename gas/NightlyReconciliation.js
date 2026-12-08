@@ -591,14 +591,19 @@ function sendReconcileSummaryEmail_(props, report) {
     var rawRecipients = String((props && (props.getProperty('RECONCILE_ALERT_EMAILS') || props.getProperty('ADMIN_EMAILS'))) || '').trim();
     if (!rawRecipients) return false;
     var remainingQuota = typeof MailApp.getRemainingDailyQuota === 'function' ? MailApp.getRemainingDailyQuota() : 100;
+    try {
+      if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+        Logger.log('[EMAIL_QUOTA] action=nightlyReconciliation quotaBefore=' + remainingQuota);
+      }
+    } catch (qLogErr) {}
     if (remainingQuota < 5) return false;
 
     var isAlert = report.status === 'CIRCUIT_BREAKER_ABORT' || report.status === 'FAILED';
-    var subjectPrefix = isAlert ? '[ALERT][ACTION REQUIRED] ' : '[Nightly Mirror] ';
-    var subject = subjectPrefix + 'Sheet Reconciliation ' + report.status + ' (' + report.runId + ')';
+    var subjectPrefix = isAlert ? 'Action required: ' : 'Nightly summary: ';
+    var subject = subjectPrefix + 'Sheet reconciliation ' + report.status + ' (' + report.runId + ')';
     var stats = report.stats || {};
     var body = [
-      'Childcare Support — Nightly Sheet Mirror Reconciliation Report',
+      'Childcare Support - Nightly Sheet Mirror Reconciliation Report',
       'Status: ' + report.status,
       'Run ID: ' + report.runId,
       'Started: ' + report.startedAtIso,
@@ -613,16 +618,31 @@ function sendReconcileSummaryEmail_(props, report) {
       '- Soft Deleted (-> Trash tab): ' + (stats.softDeleted || 0),
       '- Quarantined (-> Quarantine tab): ' + (stats.quarantined || 0),
       '',
-      report.details ? ('Details: ' + report.details) : ''
+      report.details ? ('Details: ' + report.details) : '',
+      "Can't find this email? Check your spam or junk folder and mark it Not spam."
     ].join('\n');
 
     var list = rawRecipients.split(',').map(function (e) { return e.trim(); }).filter(Boolean);
+    var recReplyTo = 'support@allianceindia.org';
+    try {
+      var cfgR = props && (props.getProperty('REPLY_TO_EMAIL') || props.getProperty('ADMIN_NOTIFICATION_EMAIL'));
+      if (cfgR && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(cfgR).trim())) {
+        recReplyTo = String(cfgR).trim().toLowerCase();
+      } else if (typeof Session !== 'undefined' && Session && typeof Session.getEffectiveUser === 'function') {
+        var effR = Session.getEffectiveUser().getEmail();
+        if (effR && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(effR).trim())) {
+          recReplyTo = String(effR).trim().toLowerCase();
+        }
+      }
+    } catch (rErr) {}
+
     for (var i = 0; i < list.length; i++) {
       MailApp.sendEmail({
         to: list[i],
         subject: subject,
         body: body,
-        name: 'Alliance Childcare Nightly Reconciler'
+        name: 'Alliance Childcare Support',
+        replyTo: recReplyTo
       });
     }
     return true;

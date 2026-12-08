@@ -18,6 +18,10 @@ import {
   Edit3,
 } from 'lucide-react';
 import { formatCurrentClassDisplay } from '@/lib/constants/educationClasses';
+import {
+  DocumentPreviewThumbnail,
+  DocumentViewerModal,
+} from '@/components/evaluation/DocumentPreviewThumbnail';
 import { isValidImageUrl } from '@/components/ui/PhotoUpload';
 
 export interface SubmissionViewModalProps {
@@ -28,7 +32,23 @@ export interface SubmissionViewModalProps {
 }
 
 export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewModalProps) {
+  const [enlargedDoc, setEnlargedDoc] = React.useState<{ title: string; url: string } | null>(null);
+
   if (!item) return null;
+
+  const resolveSafePreviewUrl = (rawVal: any, docType: string): string => {
+    if (!rawVal || typeof rawVal !== 'string') return '';
+    const trimmed = rawVal.trim();
+    if (!trimmed) return '';
+    if (/^(gcs|gs):\/\//i.test(trimmed)) {
+      const targetId = item.remoteSubmissionId || item.remote_submission_id || item.id || item.uniqueId || '';
+      return targetId ? `/api/submissions/${encodeURIComponent(targetId)}/asset?docType=${encodeURIComponent(docType)}` : '';
+    }
+    if (trimmed.startsWith('/api/submissions/') || isValidImageUrl(trimmed)) {
+      return trimmed;
+    }
+    return '';
+  };
 
   const data = item.rawRecord || item.payload || item.raw_payload || item;
   const d = data.demographics || {};
@@ -139,7 +159,7 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
   const approvedStatus = f.approvedAllianceIndia || data['67\nApproved Alliance India'] || 'Approved';
   const reviewConfirmed = f.allInfoCorrect !== undefined ? (f.allInfoCorrect ? 'Yes — Verified' : 'No') : (data['68\nReview Confirmed'] || 'Yes — Verified');
   const orgName = f.organizationName || data['69\nOrganization Name'] || 'India HIV/AIDS Alliance';
-  const submittedBy = f.formSubmittedBy || data['70\nForm Submitted By'] || data.interviewer_name || item.caseworkerName || 'Caseworker';
+  const submittedBy = f.formSubmittedBy || data['70\nForm Submitted By'] || data.interviewer_name || item.caseworkerName || 'Field Worker';
   const orgEmail = f.organizationEmail || data['71\nOrganization Email'] || 'fieldworker@allianceindia.org';
   const submissionTime = item.submissionTime || item.createdAt || data['73\nLast Updated'] || new Date().toISOString();
 
@@ -151,7 +171,7 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-teal-100 text-teal-900 border border-teal-200">
-                Official Intake Linelist Record
+                Official Beneficiary Linelist Record
               </span>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-200 text-slate-800">
                 73 Columns Comprehensive
@@ -216,14 +236,24 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
                 <span className="text-slate-400 block text-[11px]">Contact Number:</span>
                 <span className="font-mono text-slate-800">{caregiverPhone}</span>
               </div>
-              {isValidImageUrl(signatureData) && (
-                <div className="sm:col-span-3 pt-2 border-t border-slate-200">
-                  <span className="text-slate-400 block text-[11px] mb-1">Caregiver Signature On File:</span>
-                  <div className="border border-slate-200 rounded-lg p-2 bg-white max-w-sm">
-                    <img src={signatureData} alt="Caregiver Signature" className="h-20 w-full object-contain" />
+              {(() => {
+                const safeSigUrl = resolveSafePreviewUrl(signatureData, 'caregiverSignature');
+                if (!safeSigUrl) return null;
+                return (
+                  <div className="sm:col-span-3 pt-2 border-t border-slate-200">
+                    <span className="text-slate-400 block text-[11px] mb-1">Caregiver Signature On File:</span>
+                    <div className="max-w-sm">
+                      <DocumentPreviewThumbnail
+                        title="Caregiver Signature"
+                        assetUrl={safeSigUrl}
+                        inlineUrl={safeSigUrl.startsWith('data:') || safeSigUrl.startsWith('blob:') ? safeSigUrl : null}
+                        heightClass="h-24"
+                        onPreview={() => setEnlargedDoc({ title: 'Caregiver Signature', url: safeSigUrl })}
+                      />
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
 
@@ -303,30 +333,29 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
               <div className="pt-2 border-t border-slate-200">
                 <span className="text-slate-500 font-bold block text-[11px] mb-2">Attached Verification Proofs:</span>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="border border-slate-200 rounded-xl p-2 bg-white text-center space-y-1">
-                    <span className="text-[10px] font-bold text-slate-600 uppercase block">Passbook Front Page</span>
-                    {isValidImageUrl(passbookPhoto) ? (
-                      <img src={passbookPhoto} alt="Passbook" className="h-24 w-full object-cover rounded-lg border border-slate-200" />
-                    ) : (
-                      <div className="h-24 flex items-center justify-center bg-slate-50 rounded-lg text-slate-400 text-[11px]">Not uploaded</div>
-                    )}
-                  </div>
-                  <div className="border border-slate-200 rounded-xl p-2 bg-white text-center space-y-1">
-                    <span className="text-[10px] font-bold text-slate-600 uppercase block">Aadhaar Card</span>
-                    {isValidImageUrl(aadhaarPhoto) ? (
-                      <img src={aadhaarPhoto} alt="Aadhaar Card" className="h-24 w-full object-cover rounded-lg border border-slate-200" />
-                    ) : (
-                      <div className="h-24 flex items-center justify-center bg-slate-50 rounded-lg text-slate-400 text-[11px]">Not uploaded</div>
-                    )}
-                  </div>
-                  <div className="border border-slate-200 rounded-xl p-2 bg-white text-center space-y-1">
-                    <span className="text-[10px] font-bold text-slate-600 uppercase block">Child Beneficiary Photo</span>
-                    {isValidImageUrl(childPhoto) ? (
-                      <img src={childPhoto} alt="Child Beneficiary" className="h-24 w-full object-cover rounded-lg border border-slate-200" />
-                    ) : (
-                      <div className="h-24 flex items-center justify-center bg-slate-50 rounded-lg text-slate-400 text-[11px]">Not uploaded</div>
-                    )}
-                  </div>
+                  {[
+                    { title: 'Passbook Front Page', raw: passbookPhoto, docType: 'passbookPhoto' },
+                    { title: 'Aadhaar Card', raw: aadhaarPhoto, docType: 'aadhaarCardPhoto' },
+                    { title: 'Child Beneficiary Photo', raw: childPhoto, docType: 'childPhoto' },
+                  ].map((doc) => {
+                    const safeUrl = resolveSafePreviewUrl(doc.raw, doc.docType);
+                    return (
+                      <div key={doc.docType} className="border border-slate-200 rounded-xl p-2 bg-white text-center space-y-1.5">
+                        <span className="text-[10px] font-bold text-slate-600 uppercase block">{doc.title}</span>
+                        {safeUrl ? (
+                          <DocumentPreviewThumbnail
+                            title={doc.title}
+                            assetUrl={safeUrl}
+                            inlineUrl={safeUrl.startsWith('data:') || safeUrl.startsWith('blob:') ? safeUrl : null}
+                            heightClass="h-24"
+                            onPreview={() => setEnlargedDoc({ title: doc.title, url: safeUrl })}
+                          />
+                        ) : (
+                          <div className="h-24 flex items-center justify-center bg-slate-50 rounded-lg text-slate-400 text-[11px]">Not uploaded</div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -514,22 +543,28 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
 
                 <div className="p-3.5 space-y-3 border-t border-slate-200 bg-white">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="border border-slate-200 rounded-xl p-2 text-center space-y-1 bg-slate-50">
-                      <span className="text-[10px] font-bold text-slate-600 uppercase block">Fee Receipt Proof</span>
-                      {isValidImageUrl(feeReceiptPhoto) ? (
-                        <img src={feeReceiptPhoto} alt="Fee Receipt" className="h-24 w-full object-cover rounded-lg border border-slate-200" />
-                      ) : (
-                        <div className="h-24 flex items-center justify-center bg-white rounded-lg text-slate-400 text-[11px]">No fee receipt attached</div>
-                      )}
-                    </div>
-                    <div className="border border-slate-200 rounded-xl p-2 text-center space-y-1 bg-slate-50">
-                      <span className="text-[10px] font-bold text-slate-600 uppercase block">Previous Marksheet</span>
-                      {isValidImageUrl(marksheetPhoto) ? (
-                        <img src={marksheetPhoto} alt="Marksheet" className="h-24 w-full object-cover rounded-lg border border-slate-200" />
-                      ) : (
-                        <div className="h-24 flex items-center justify-center bg-white rounded-lg text-slate-400 text-[11px]">No marksheet attached</div>
-                      )}
-                    </div>
+                    {[
+                      { title: 'Fee Receipt Proof', raw: feeReceiptPhoto, docType: 'feeReceiptPhoto', emptyText: 'No fee receipt attached' },
+                      { title: 'Previous Marksheet', raw: marksheetPhoto, docType: 'marksheetPhoto', emptyText: 'No marksheet attached' },
+                    ].map((doc) => {
+                      const safeUrl = resolveSafePreviewUrl(doc.raw, doc.docType);
+                      return (
+                        <div key={doc.docType} className="border border-slate-200 rounded-xl p-2 text-center space-y-1.5 bg-slate-50">
+                          <span className="text-[10px] font-bold text-slate-600 uppercase block">{doc.title}</span>
+                          {safeUrl ? (
+                            <DocumentPreviewThumbnail
+                              title={doc.title}
+                              assetUrl={safeUrl}
+                              inlineUrl={safeUrl.startsWith('data:') || safeUrl.startsWith('blob:') ? safeUrl : null}
+                              heightClass="h-24"
+                              onPreview={() => setEnlargedDoc({ title: doc.title, url: safeUrl })}
+                            />
+                          ) : (
+                            <div className="h-24 flex items-center justify-center bg-white rounded-lg text-slate-400 text-[11px]">{doc.emptyText}</div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[11px]">Remarks / Documentation Notes:</span>
@@ -562,7 +597,7 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
                 <span className="font-semibold text-slate-800">{orgName}</span>
               </div>
               <div>
-                <span className="text-slate-400 block text-[11px]">Form Submitted By (Caseworker):</span>
+                <span className="text-slate-400 block text-[11px]">Form Submitted By (Field Worker):</span>
                 <span className="font-semibold text-slate-800">{submittedBy}</span>
               </div>
               <div className="col-span-2">
@@ -599,6 +634,17 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
           </div>
         </div>
       </div>
+      {enlargedDoc && (
+        <DocumentViewerModal
+          isOpen={true}
+          title={enlargedDoc.title}
+          url={enlargedDoc.url}
+          inlineUrl={enlargedDoc.url.startsWith('data:') || enlargedDoc.url.startsWith('blob:') ? enlargedDoc.url : null}
+          canEdit={Boolean(onEdit)}
+          onReplace={onEdit ? async () => { onEdit(); } : undefined}
+          onClose={() => setEnlargedDoc(null)}
+        />
+      )}
     </div>
   );
 }

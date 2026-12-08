@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AppShell } from '@/components/layout/AppShell';
@@ -18,7 +18,6 @@ import {
   Maximize2,
   Lock,
   AlertCircle,
-  RefreshCw,
   Loader2,
   Cloud,
 } from 'lucide-react';
@@ -32,11 +31,6 @@ export default function SupervisorDashboardPage() {
   const router = useRouter();
   const { isUnlocked, isLoaded, user } = useEvaluationAccess();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
-  const [hasMounted, setHasMounted] = useState(false);
-
-  useEffect(() => {
-    setHasMounted(true);
-  }, []);
 
   const {
     records,
@@ -52,7 +46,6 @@ export default function SupervisorDashboardPage() {
     error,
     refresh,
     retry,
-    lastRefreshed,
   } = useSupervisorData({ enabled: isLoaded && isUnlocked });
 
   const effectiveLoading = isLoading || (isLoaded && isUnlocked && status === 'idle' && records.length === 0);
@@ -131,7 +124,7 @@ export default function SupervisorDashboardPage() {
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed">
               {isFieldWorker
-                ? 'Staff Access is permanently restricted to approved State Team reviewers and Administration. Field caseworkers cannot access clinical surveillance or review linelists.'
+                ? 'Staff Access is permanently restricted to approved State Team reviewers and Administration. Field workers cannot access clinical surveillance or review linelists.'
                 : 'Clinical evaluation and surveillance records are restricted to authenticated personnel with authorized state and district scope.'}
             </p>
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2">
@@ -167,27 +160,8 @@ export default function SupervisorDashboardPage() {
   return (
     <AppShell>
       <div className="flex-1 w-full max-w-7xl mx-auto px-4 pt-2 pb-6 sm:pt-3 sm:pb-8">
-        {/* Supervisor Tab Navigation with Smooth Animations */}
-        <SupervisorTabNav
-          rightAction={
-            <div className="flex items-center space-x-2">
-              {hasMounted && lastRefreshed && (
-                <span className="text-[11px] text-slate-400 hidden sm:inline font-mono">
-                  Updated: {lastRefreshed.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}
-                </span>
-              )}
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={refresh}
-                className="h-9 px-3.5 text-xs font-semibold text-[#093282] bg-sky-50/80 hover:bg-sky-100 border border-sky-200 rounded-full cursor-pointer transition-colors"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 mr-1.5 text-[#155AD1] ${effectiveLoading ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
-              </Button>
-            </div>
-          }
-        />
+        {/* Supervisor Tab Navigation */}
+        <SupervisorTabNav />
 
         {/* Unauthorized State Banner */}
         {isUnauthorized && (
@@ -255,15 +229,6 @@ export default function SupervisorDashboardPage() {
                 className="text-xs border-rose-300 text-rose-800 hover:bg-rose-100/80"
               >
                 Retry Connection
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={refresh}
-                className="text-xs bg-rose-700 hover:bg-rose-800 text-white"
-              >
-                <RefreshCw className="w-3.5 h-3.5 mr-1" />
-                Refresh
               </Button>
             </div>
           </div>

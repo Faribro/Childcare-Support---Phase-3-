@@ -225,7 +225,7 @@ describe('Mobile UX Refinement — KoboCollect-Style Mobile Experience', () => {
       // Check a few section titles (full title from FORM_SECTIONS)
       expect(screen.getByText('Caregiver Consent & Signature')).toBeDefined();
       expect(screen.getByText('Clinical & ART Health Metrics')).toBeDefined();
-      expect(screen.getByText('Caseworker Verification & Submit')).toBeDefined();
+      expect(screen.getByText('Field Worker Verification & Submit')).toBeDefined();
     });
 
     it('calls onSelectSection(4) when Section 5 is selected from Jump Drawer', () => {

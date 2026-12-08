@@ -31,9 +31,14 @@ describe('Canonical 36-State LGD Catalog & Additive Normalization Regression Sui
     for (const entry of STATE_CATALOG) {
       expect(entry.lgdCode).toMatch(/^\d{2}$/);
       expect(entry.lgdNumericCode).toBe(entry.lgdCode.padStart(3, '0'));
+      expect(entry.stateGateCode).toMatch(/^1[1-9]{2}$/);
+      expect(entry.stateGateCode).not.toMatch(/^13/);
+      expect(entry.stateGateCode).not.toContain('0');
       // LGD 25 (Daman & Diu) and 26 (Dadra & Nagar Haveli) merged into 38
       expect(['25', '26']).not.toContain(entry.lgdCode);
     }
+    const gateCodes = new Set(STATE_CATALOG.map((s) => s.stateGateCode));
+    expect(gateCodes.size).toBe(36);
   });
 
   it('preserves exact resolution for every previously stored state value and identifier', () => {
@@ -122,10 +127,15 @@ describe('Canonical 36-State LGD Catalog & Additive Normalization Regression Sui
 
     // Strict resolver rejects arbitrary/non-state strings while accepting all canonical names & aliases
     expect(resolveCanonicalStateEntry('Maharashtra')?.lgdNumericCode).toBe('027');
+    expect(resolveCanonicalStateEntry('Maharashtra')?.stateGateCode).toBe('147');
     expect(resolveCanonicalStateEntry('Ladakh')?.lgdNumericCode).toBe('037');
+    expect(resolveCanonicalStateEntry('Ladakh')?.stateGateCode).toBe('158');
     expect(resolveCanonicalStateEntry('Lakshadweep')?.lgdNumericCode).toBe('031');
+    expect(resolveCanonicalStateEntry('Lakshadweep')?.stateGateCode).toBe('152');
     expect(resolveCanonicalStateEntry('Telangana')?.lgdNumericCode).toBe('036');
+    expect(resolveCanonicalStateEntry('Telangana')?.stateGateCode).toBe('157');
     expect(resolveCanonicalStateEntry('Dadra and Nagar Haveli and Daman and Diu')?.lgdNumericCode).toBe('038');
+    expect(resolveCanonicalStateEntry('Dadra and Nagar Haveli and Daman and Diu')?.stateGateCode).toBe('159');
     expect(resolveCanonicalStateEntry('Atlantis')).toBeNull();
   });
 });

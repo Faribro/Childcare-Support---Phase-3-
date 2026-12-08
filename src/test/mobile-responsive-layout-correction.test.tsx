@@ -271,6 +271,16 @@ describe('Mobile UX Corrections (Issues #24, #25, #26)', () => {
 
     it('mobile home screen uses tightened vertical spacing and compact playground container', () => {
       expect(homeSource).toContain('MiniatureGardenPlayground');
+      expect(homeSource).toContain('flex flex-1 w-full flex-col justify-between');
+      expect(homeSource).toContain('h-[env(safe-area-inset-bottom)] bg-[#3f6212]');
+      expect(homeSource).toContain('mr-[68px] mb-1 flex h-[76px] w-[246px]');
+      expect(homeSource).toContain('right-[4px] top-[0px] z-10 flex h-[84px] w-[84px]');
+    });
+
+    it('sync screen renders an explicit alert banner and retry button on server fetch errors', () => {
+      expect(syncPageSource).toContain("activeTab !== 'drafts' && activeTab !== 'outbox' && serverStatus === 'error'");
+      expect(syncPageSource).toContain('Unable to load confirmed server records');
+      expect(syncPageSource).toContain('onClick={() => void retryServer()}');
     });
 
     it('dedicated drafts page header uses flex-wrap', () => {
@@ -320,8 +330,8 @@ describe('Mobile UX Corrections (Issues #24, #25, #26)', () => {
       fireEvent.click(confirmBtn);
       expect(handleDelete).toHaveBeenCalledWith(42);
 
-      // Resume intake button
-      const resumeBtn = screen.getByRole('button', { name: /Resume Intake/i });
+      // Resume survey button
+      const resumeBtn = screen.getByRole('button', { name: /Resume Survey/i });
       expect(resumeBtn.className).toContain('min-h-[44px]');
       fireEvent.click(resumeBtn);
       expect(handleResume).toHaveBeenCalledWith(42);

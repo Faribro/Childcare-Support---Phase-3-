@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveUserAccessScope, validateMutationOrigin, logSecurityEvent } from '@/lib/server/authorisation';
 import { getOnboardingStore } from '@/lib/server/onboardingStore';
 import { sendCoordinatorApprovalNotificationEmail } from '@/lib/server/emailProvider';
+import { provisionApprovedCoordinatorCredentialsAndInvite } from '@/lib/server/stateTeamAuthChallenge';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,8 +64,17 @@ export async function POST(
     );
   }
 
-  // 4. Security Invariant: Preserve suspension/rejection rules
-  if (registration.status === 'SUSPENDED') {
+  let body: any = null;
+  try {
+    body = await req.json().catch(() => null);
+  } catch {
+    body = null;
+  }
+
+  const allowReinstate = body?.reinstate === true;
+
+  // 4. Security Invariant: Preserve suspension/rejection/revocation rules unless explicitly reinstated
+  if (!allowReinstate && registration.status === 'SUSPENDED') {
     return NextResponse.json(
       {
         status: 'error',
@@ -74,7 +84,7 @@ export async function POST(
     );
   }
 
-  if (registration.status === 'REJECTED') {
+  if (!allowReinstate && registration.status === 'REJECTED') {
     return NextResponse.json(
       {
         status: 'error',
@@ -84,13 +94,17 @@ export async function POST(
     );
   }
 
-  // 5. Optional server-assigned state override supplied by Administration
-  let body: any = null;
-  try {
-    body = await req.json().catch(() => null);
-  } catch {
-    body = null;
+  if (!allowReinstate && registration.status === 'REVOKED') {
+    return NextResponse.json(
+      {
+        status: 'error',
+        error: 'Revoked registration cannot be approved directly without formal administrative reinstatement.',
+      },
+      { status: 403 }
+    );
   }
+
+  // 5. Optional server-assigned state override supplied by Administration
   const requestedAssignedState =
     typeof body?.assignedState === 'string' && body.assignedState.trim()
       ? body.assignedState.trim()
@@ -121,14 +135,29 @@ export async function POST(
     details: `Coordinator registration approved by ${approverIdentifier} for state: ${effectiveState}`,
   });
 
-  // 8. Dispatch approval notification to coordinator
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://childcare-support-phase-3.vercel.app';
+  // 8. Provision personal All-Time Password + active Field Worker Invitation Code and send Welcome Package
+  const { resolveCanonicalPortalOrigin } = await import('@/lib/server/welcomeEmailTemplates');
+  const appUrl = resolveCanonicalPortalOrigin();
+  let provisioned: Awaited<ReturnType<typeof provisionApprovedCoordinatorCredentialsAndInvite>> = null;
+  try {
+    provisioned = await provisionApprovedCoordinatorCredentialsAndInvite({
+      store,
+      registrationId,
+      assignedState: effectiveState,
+    });
+  } catch (provErr: any) {
+    console.error('[ADMIN_APPROVE:WARN] Failed to provision approved coordinator credentials:', provErr?.message);
+  }
+
   try {
     await sendCoordinatorApprovalNotificationEmail({
       coordinatorEmail: registration.workEmail,
       coordinatorName: `${registration.firstName} ${registration.lastName}`.trim(),
       state: effectiveState,
       portalUrl: appUrl,
+      personalPassword: provisioned?.personalPassword,
+      fieldInvitationCode: provisioned?.fieldInvitationCode,
+      fieldInviteMaxRedemptions: provisioned?.maxRedemptions,
     });
   } catch (err: any) {
     console.error('[ADMIN_APPROVE:WARN] Failed to send approval email to coordinator:', err?.message);
@@ -142,6 +171,8 @@ export async function POST(
       message: `Registration for ${registration.workEmail} successfully approved for ${effectiveState}.`,
       data: {
         registration: updated,
+        personalPasswordProvisioned: Boolean(provisioned?.personalPassword),
+        fieldInvitationIssued: Boolean(provisioned?.fieldInvitationCode),
       },
     },
     { status: 200 }

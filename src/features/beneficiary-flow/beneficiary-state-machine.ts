@@ -616,7 +616,7 @@ export class BeneficiaryStateMachine {
       case 'hi':
         return `✅ आपका दस्तावेज़ प्राप्त हो गया है। स्वचालित जांच अनुपलब्ध होने के कारण हमारे को-ऑर्डिनेटर इसकी समीक्षा करेंगे।`;
       default:
-        return `✅ Your document has been received. Automated quality check is currently unavailable; a caseworker will review it manually.`;
+        return `✅ Your document has been received. Automated quality check is currently unavailable; a field worker will review it manually.`;
     }
   }
 
@@ -693,7 +693,7 @@ export class BeneficiaryStateMachine {
       case 'hi':
         return `आपने सहमति अस्वीकार कर दी है। व्हाट्सएप के माध्यम से कोई दस्तावेज़ नहीं लिए जाएंगे। हमारे सीएससी कार्यकर्ता आपसे सीधे संपर्क करेंगे।`;
       default:
-        return `You have declined consent. No documents will be requested or collected via WhatsApp. Our local CSC caseworker will assist you directly in person.`;
+        return `You have declined consent. No documents will be requested or collected via WhatsApp. Our local CSC field worker will assist you directly in person.`;
     }
   }
 

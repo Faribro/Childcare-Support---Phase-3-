@@ -14,11 +14,17 @@ import crypto from 'crypto';
 import { getOnboardingStore } from './onboardingStore';
 import { DuplicateRegistrationError } from '@/lib/types/onboarding';
 import { sendStateTeamOtpEmail, sendStateTeamInvitationEmail, sendAdminPendingRegistrationEmail } from './emailProvider';
-import { createSessionToken } from './sessionService';
+import { createSessionToken, hashPassword } from './sessionService';
+import { logSecurityEvent } from './authorisation';
 import {
   getCredentialByIdentifier,
+  registerCredential,
+  saveCredentialToFirestore,
+  type EvaluationCredential,
 } from './credentialRegistry';
 import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
+import { resolveCanonicalStateEntry } from '@/lib/constants/stateCatalog';
+import { getActiveLeaderIdentities } from './leaderIdentityStore';
 import {
   generatePlaintextInvitationCode,
   createInvitationVerifierPair,
@@ -28,6 +34,112 @@ import {
 
 export const STATE_TEAM_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const STATE_TEAM_MAX_VERIFY_ATTEMPTS = 5;
+
+const SAFE_PASSWORD_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generatePersonalCoordinatorPassword(): string {
+  const pick = (len: number) =>
+    Array.from({ length: len }, () => SAFE_PASSWORD_ALPHABET[crypto.randomInt(0, SAFE_PASSWORD_ALPHABET.length)]).join('');
+  return `CSC-${pick(4)}-${pick(4)}`;
+}
+
+/**
+ * Resolves the Administrator review-alert inbox without falling back to a state applicant email.
+ */
+export function resolveAdminReviewAlertRecipient(applicantEmail?: string): string {
+  const configured = (process.env.ADMIN_NOTIFICATION_EMAIL || '').trim().toLowerCase();
+  if (configured && configured.includes('@')) {
+    return configured;
+  }
+
+  const normApplicant = normalizeEmail(applicantEmail);
+  const activeAdmins = getActiveLeaderIdentities();
+  const preferred = activeAdmins.find(
+    (a) => a.email && normalizeEmail(a.email) !== normApplicant && !a.email.endsWith('@example.org')
+  );
+  if (preferred) {
+    return normalizeEmail(preferred.email);
+  }
+  const fallbackAllowlist = activeAdmins.find((a) => a.email && normalizeEmail(a.email) !== normApplicant);
+  if (fallbackAllowlist) {
+    return normalizeEmail(fallbackAllowlist.email);
+  }
+  return 'faridsayyed1010@gmail.com';
+}
+
+/**
+ * Provisions a coordinator's personal Argon2id All-Time Login Password and an active
+ * Field Team Invitation Code strictly after email verification and approval.
+ */
+export async function provisionApprovedCoordinatorCredentialsAndInvite(params: {
+  store: ReturnType<typeof getOnboardingStore>;
+  registrationId: string;
+  assignedState: string;
+}): Promise<{
+  personalPassword: string;
+  fieldInvitationCode: string;
+  maxRedemptions: number;
+  expiresAtIso: string;
+} | null> {
+  const registration = await params.store.getStateTeamRegistrationById(params.registrationId);
+  if (!registration || registration.status !== 'APPROVED' || !registration.emailVerified) {
+    return null;
+  }
+
+  const normEmail = normalizeEmail(registration.workEmail);
+  const canonicalState =
+    canonicalizeStateName(params.assignedState || registration.assignedState || registration.requestedState) ||
+    params.assignedState;
+  const stateEntry = resolveCanonicalStateEntry(canonicalState);
+  const fullName = `${registration.firstName} ${registration.lastName}`.trim() || normEmail;
+
+  const personalPassword = generatePersonalCoordinatorPassword();
+  const passwordHash = await hashPassword(personalPassword);
+  const nowIso = new Date().toISOString();
+  const credential: EvaluationCredential = {
+    id: `coord-${registration.id}`,
+    accessIdentifier: normEmail,
+    displayName: fullName,
+    credentialKind: 'STATE_EVALUATION',
+    stateCode: stateEntry?.isoCode || null,
+    programmeScope: ['alliance-childcare-phase3'],
+    passwordHash,
+    credentialVersion: Math.max(1, registration.authVersion || 1),
+    isActive: true,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  registerCredential(credential);
+  if ((process.env.DATA_ENGINE || '').toLowerCase().trim() === 'firestore') {
+    await saveCredentialToFirestore(credential);
+  }
+
+  const fieldInvitationCode = generatePlaintextInvitationCode(canonicalState);
+  const { salt, verifier } = createInvitationVerifierPair(fieldInvitationCode);
+  const maxRedemptions = DEFAULT_MAX_REDEMPTIONS;
+  const expiresAt = Date.now() + DEFAULT_INVITATION_EXPIRY_DAYS * 24 * 60 * 60 * 1000;
+  await params.store.createInvitation({
+    stateTeamId: registration.id,
+    state: canonicalState,
+    salt,
+    verifier,
+    maxRedemptions,
+    expiresAt,
+  });
+
+  return {
+    personalPassword,
+    fieldInvitationCode,
+    maxRedemptions,
+    expiresAtIso: new Date(expiresAt).toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'Asia/Kolkata',
+    }),
+  };
+}
 
 export interface StateTeamOtpChallenge {
   challengeId: string;
@@ -60,6 +172,13 @@ export function normalizeEmail(email?: string | null): string {
   return email.trim().toLowerCase();
 }
 
+export function clearStateTeamChallengeCache(email?: string | null): void {
+  const norm = normalizeEmail(email);
+  if (norm) {
+    activeChallenges.delete(norm);
+  }
+}
+
 /**
  * Checks if a work email domain or specific email is in the pre-approved state-team allowlist.
  */
@@ -81,10 +200,13 @@ export async function requestStateTeamOtp(params: {
   requestedState: string;
   organization: string;
   invitationCode?: string;
+  enforcedState?: string;
+  requestId?: string;
 }): Promise<{
   success: boolean;
   error?: string;
   statusCode: number;
+  retryAfterSeconds?: number;
   message?: string;
   otp?: string;
   registration?: any;
@@ -104,16 +226,6 @@ export async function requestStateTeamOtp(params: {
 
   const store = getOnboardingStore();
   const now = Date.now();
-
-  // Rate limit: 5 requests per 15 minutes per email
-  const rateLimit = await store.checkRateLimit(`state-team-otp:${normEmail}`, now, 5, 15 * 60 * 1000);
-  if (!rateLimit.allowed) {
-    return {
-      success: false,
-      error: `Too many verification requests. Please retry in ${rateLimit.retryAfterSeconds} seconds.`,
-      statusCode: 429,
-    };
-  }
 
   // Prevent overwriting or hijacking any existing registration or active credential
   const existingReg = await store.getStateTeamRegistrationByEmail(normEmail);
@@ -145,9 +257,21 @@ export async function requestStateTeamOtp(params: {
   // If an invitation code is provided, verify it against an Administration-issued email-bound invitation
   // (Atomic single-use redemption happens strictly AFTER OTP verification succeeds)
   let validInviteId: string | null = null;
+  let inviteOrganization = '';
+  const canonicalEnforcedState = params.enforcedState
+    ? canonicalizeStateName(params.enforcedState) || params.enforcedState.trim()
+    : '';
   let authoritativeState = params.requestedState
     ? canonicalizeStateName(params.requestedState) || params.requestedState.trim()
-    : '';
+    : canonicalEnforcedState;
+
+  if (canonicalEnforcedState && authoritativeState && authoritativeState !== canonicalEnforcedState) {
+    return {
+      success: false,
+      error: `Selected state (${authoritativeState}) does not match unlocked State Gate (${canonicalEnforcedState}).`,
+      statusCode: 403,
+    };
+  }
 
   if (trimmedInviteCode) {
     const inviteCheck = await store.findValidStateTeamAccessInvitation({
@@ -163,8 +287,39 @@ export async function requestStateTeamOtp(params: {
       };
     }
     validInviteId = inviteCheck.invitation.id;
+    inviteOrganization = (inviteCheck.invitation.organization || '').trim();
     // Server invitation strictly dictates assigned state (never client-chosen state)
     authoritativeState = canonicalizeStateName(inviteCheck.invitation.assignedState) || inviteCheck.invitation.assignedState;
+    if (canonicalEnforcedState && authoritativeState !== canonicalEnforcedState) {
+      return {
+        success: false,
+        error: `This invitation is restricted to ${authoritativeState} and cannot be used under ${canonicalEnforcedState}.`,
+        statusCode: 403,
+      };
+    }
+  }
+
+  // Cooldown: minimum 60 seconds between OTP sends for the same email (applied after eligibility checks)
+  const cooldown = await store.checkRateLimit(`state-team-cooldown:${normEmail}`, now, 1, 60 * 1000);
+  if (!cooldown.allowed) {
+    const waitSec = Math.max(1, cooldown.retryAfterSeconds || 60);
+    return {
+      success: false,
+      error: `Please wait ${waitSec} seconds before requesting another verification code.`,
+      statusCode: 429,
+      retryAfterSeconds: waitSec,
+    };
+  }
+
+  // Rate limit: 5 requests per 15 minutes per email
+  const rateLimit = await store.checkRateLimit(`state-team-otp:${normEmail}`, now, 5, 15 * 60 * 1000);
+  if (!rateLimit.allowed) {
+    return {
+      success: false,
+      error: `Too many verification requests. Please retry in ${rateLimit.retryAfterSeconds} seconds.`,
+      statusCode: 429,
+      retryAfterSeconds: rateLimit.retryAfterSeconds,
+    };
   }
 
   let registration;
@@ -176,7 +331,7 @@ export async function requestStateTeamOtp(params: {
       requestedState: authoritativeState,
       assignedState: validInviteId ? authoritativeState : undefined,
       invitationId: validInviteId || undefined,
-      organization: params.organization || 'Alliance India Partner',
+      organization: params.organization?.trim() || inviteOrganization || 'Alliance India Partner',
       autoApprove: false,
     });
   } catch (err: any) {
@@ -214,6 +369,7 @@ export async function requestStateTeamOtp(params: {
   await store.saveStateTeamChallenge(challenge);
   activeChallenges.set(normEmail, challenge);
 
+  const reqId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
   const emailResult = await sendStateTeamOtpEmail({
     to: normEmail,
     name: challenge.name,
@@ -221,17 +377,37 @@ export async function requestStateTeamOtp(params: {
     code: rawOtp,
     expiryMinutes: 10,
     isLoginOtp: false,
+    idempotencyKey: reqId ? `st-reg-otp:${normEmail}:${reqId}` : `st-reg-otp:${challenge.challengeId}`,
   });
 
   if (!emailResult.success) {
+    logSecurityEvent({
+      actor: normEmail,
+      actorRole: 'STATE_REVIEWER',
+      eventType: 'AUTH_FAILURE',
+      outcome: 'DENY',
+      scope: `state=${challenge.state}`,
+      details: `State Team registration OTP dispatch failed (${emailResult.provider}, quota=${emailResult.remainingDailyQuota ?? 'unknown'}): ${emailResult.error || 'unknown'}`,
+    });
     await store.deleteStateTeamChallenge(normEmail);
     activeChallenges.delete(normEmail);
     return {
       success: false,
-      error: 'Unable to deliver verification email. Please check the address or try again later.',
-      statusCode: 502,
+      error: emailResult.isQuotaError
+        ? 'Daily email sending limit has been reached. Please try again later or contact Administration.'
+        : 'Unable to deliver verification email. Please check the address or try again later.',
+      statusCode: emailResult.isQuotaError ? 503 : 502,
     };
   }
+
+  logSecurityEvent({
+    actor: normEmail,
+    actorRole: 'STATE_REVIEWER',
+    eventType: 'AUTH_SUCCESS',
+    outcome: 'ALLOW',
+    scope: `state=${challenge.state}`,
+    details: `Dispatched State Team registration OTP (provider=${emailResult.provider}, messageId=${emailResult.messageId || 'n/a'}, quota=${emailResult.remainingDailyQuota ?? 'unknown'})`,
+  });
 
   return {
     success: true,
@@ -249,10 +425,13 @@ export async function requestStateTeamOtp(params: {
  */
 export async function requestStateTeamLoginOtp(params: {
   workEmail: string;
+  enforcedState?: string;
+  requestId?: string;
 }): Promise<{
   success: boolean;
   error?: string;
   statusCode: number;
+  retryAfterSeconds?: number;
   message?: string;
 }> {
   const normEmail = normalizeEmail(params.workEmail);
@@ -262,15 +441,6 @@ export async function requestStateTeamLoginOtp(params: {
 
   const store = getOnboardingStore();
   const now = Date.now();
-
-  const rateLimit = await store.checkRateLimit(`state-team-login-otp:${normEmail}`, now, 5, 15 * 60 * 1000);
-  if (!rateLimit.allowed) {
-    return {
-      success: false,
-      error: `Too many sign-in attempts. Please retry in ${rateLimit.retryAfterSeconds} seconds.`,
-      statusCode: 429,
-    };
-  }
 
   const reg = await store.getStateTeamRegistrationByEmail(normEmail);
   if (!reg) {
@@ -307,6 +477,37 @@ export async function requestStateTeamLoginOtp(params: {
   }
 
   const assignedState = canonicalizeStateName(reg.assignedState || reg.requestedState) || reg.requestedState;
+  if (params.enforcedState) {
+    const canonicalEnforced = canonicalizeStateName(params.enforcedState) || params.enforcedState.trim();
+    if (canonicalEnforced && assignedState !== canonicalEnforced) {
+      return {
+        success: false,
+        error: `No approved State Team account is active for ${canonicalEnforced} with this work email.`,
+        statusCode: 403,
+      };
+    }
+  }
+
+  const cooldown = await store.checkRateLimit(`state-team-login-cooldown:${normEmail}`, now, 1, 60 * 1000);
+  if (!cooldown.allowed) {
+    const waitSec = Math.max(1, cooldown.retryAfterSeconds || 60);
+    return {
+      success: false,
+      error: `Please wait ${waitSec} seconds before requesting another sign-in code.`,
+      statusCode: 429,
+      retryAfterSeconds: waitSec,
+    };
+  }
+
+  const rateLimit = await store.checkRateLimit(`state-team-login-otp:${normEmail}`, now, 5, 15 * 60 * 1000);
+  if (!rateLimit.allowed) {
+    return {
+      success: false,
+      error: `Too many sign-in attempts. Please retry in ${rateLimit.retryAfterSeconds} seconds.`,
+      statusCode: 429,
+      retryAfterSeconds: rateLimit.retryAfterSeconds,
+    };
+  }
   const rawOtp = crypto.randomInt(100000, 1000000).toString();
   const salt = crypto.randomBytes(16).toString('hex');
   const codeHash = hashOtp(rawOtp, salt);
@@ -330,6 +531,7 @@ export async function requestStateTeamLoginOtp(params: {
   await store.saveStateTeamChallenge(challenge);
   activeChallenges.set(normEmail, challenge);
 
+  const reqId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
   const emailResult = await sendStateTeamOtpEmail({
     to: normEmail,
     name: challenge.name,
@@ -337,17 +539,37 @@ export async function requestStateTeamLoginOtp(params: {
     code: rawOtp,
     expiryMinutes: 10,
     isLoginOtp: true,
+    idempotencyKey: reqId ? `st-login-otp:${normEmail}:${reqId}` : `st-login-otp:${challenge.challengeId}`,
   });
 
   if (!emailResult.success) {
+    logSecurityEvent({
+      actor: normEmail,
+      actorRole: 'STATE_REVIEWER',
+      eventType: 'AUTH_FAILURE',
+      outcome: 'DENY',
+      scope: `state=${assignedState}`,
+      details: `State Team login OTP dispatch failed (${emailResult.provider}, quota=${emailResult.remainingDailyQuota ?? 'unknown'}): ${emailResult.error || 'unknown'}`,
+    });
     await store.deleteStateTeamChallenge(normEmail);
     activeChallenges.delete(normEmail);
     return {
       success: false,
-      error: 'Unable to deliver sign-in code. Please try again later.',
-      statusCode: 502,
+      error: emailResult.isQuotaError
+        ? 'Daily email sending limit has been reached. Please try again later or sign in using your Password (CSC-...).'
+        : 'Unable to deliver sign-in code. Please try again later.',
+      statusCode: emailResult.isQuotaError ? 503 : 502,
     };
   }
+
+  logSecurityEvent({
+    actor: normEmail,
+    actorRole: 'STATE_REVIEWER',
+    eventType: 'AUTH_SUCCESS',
+    outcome: 'ALLOW',
+    scope: `state=${assignedState}`,
+    details: `Dispatched State Team login OTP (provider=${emailResult.provider}, messageId=${emailResult.messageId || 'n/a'}, quota=${emailResult.remainingDailyQuota ?? 'unknown'})`,
+  });
 
   return {
     success: true,
@@ -475,19 +697,26 @@ export async function verifyStateTeamOtp(params: {
         redeem.invitation.assignedState
       );
 
-      // Dispatch best-effort welcome/approval confirmation containing the all-time 3-digit State PIN
+      // Dispatch best-effort welcome/approval confirmation containing Gate PIN, personal password, and field invite code
       const approvedState =
         canonicalizeStateName(redeem.invitation.assignedState) || redeem.invitation.assignedState;
-      const appUrl = (
-        process.env.NEXT_PUBLIC_APP_URL || 'https://childcare.allianceindia.org'
-      ).replace(/\/+$/, '');
+      const { resolveCanonicalPortalOrigin } = await import('./welcomeEmailTemplates');
+      const appUrl = resolveCanonicalPortalOrigin();
       try {
+        const provisioned = await provisionApprovedCoordinatorCredentialsAndInvite({
+          store,
+          registrationId: registration.id,
+          assignedState: approvedState,
+        });
         const { sendCoordinatorApprovalNotificationEmail } = await import('./emailProvider');
         await sendCoordinatorApprovalNotificationEmail({
           coordinatorEmail: normEmail,
           coordinatorName: `${registration.firstName} ${registration.lastName}`.trim(),
           state: approvedState,
-          portalUrl: `${appUrl}/app`,
+          portalUrl: appUrl,
+          personalPassword: provisioned?.personalPassword,
+          fieldInvitationCode: provisioned?.fieldInvitationCode,
+          fieldInviteMaxRedemptions: provisioned?.maxRedemptions,
         });
       } catch (emailErr: any) {
         console.warn('[STATE_TEAM_OTP:WARN] Welcome approval email failed after invite redemption:', emailErr?.message);
@@ -557,9 +786,10 @@ export async function verifyStateTeamOtp(params: {
   }
 
   if (!notesObj.adminNotifiedAt) {
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://childcare-support-phase-3.vercel.app';
+    const { resolveCanonicalPortalOrigin } = await import('./welcomeEmailTemplates');
+    const appUrl = resolveCanonicalPortalOrigin();
     const reviewUrl = `${appUrl}/supervisor/registrations?id=${registration.id}`;
-    const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL || 'fsayyed@allianceindia.org';
+    const adminEmail = resolveAdminReviewAlertRecipient(registration.workEmail);
 
     try {
       const notifyRes = await sendAdminPendingRegistrationEmail({
@@ -570,6 +800,7 @@ export async function verifyStateTeamOtp(params: {
         requestedState: registration.requestedState,
         verifiedAtIso: new Date().toISOString(),
         reviewUrl,
+        registrationId: registration.id,
       });
 
       if (notifyRes.success) {
@@ -631,6 +862,8 @@ export async function issueStateTeamInvitation(params: {
   expiresAt: number;
   deliveredTo: string;
   plainInvitationCode: string;
+  emailDispatched?: boolean;
+  emailError?: string;
 }> {
   const store = getOnboardingStore();
   const registration = await store.getStateTeamRegistrationById(params.stateTeamId);
@@ -675,7 +908,7 @@ export async function issueStateTeamInvitation(params: {
   }
 
   // Send invitation email with plaintext code strictly to the verified coordinator
-  await sendStateTeamInvitationEmail({
+  const inviteEmailRes = await sendStateTeamInvitationEmail({
     to: registration.workEmail,
     name: `${registration.firstName} ${registration.lastName}`.trim(),
     state: targetState,
@@ -686,6 +919,26 @@ export async function issueStateTeamInvitation(params: {
 
   const maskedEmail = registration.workEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3');
 
+  if (!inviteEmailRes.success) {
+    logSecurityEvent({
+      actor: registration.workEmail,
+      actorRole: 'STATE_REVIEWER',
+      eventType: 'AUTH_FAILURE',
+      outcome: 'DENY',
+      scope: `state=${targetState}`,
+      details: `Failed to email field worker signup code to ${maskedEmail} (${inviteEmailRes.provider}): ${inviteEmailRes.error || 'unknown'}`,
+    });
+  } else {
+    logSecurityEvent({
+      actor: registration.workEmail,
+      actorRole: 'STATE_REVIEWER',
+      eventType: 'AUTH_SUCCESS',
+      outcome: 'ALLOW',
+      scope: `state=${targetState}`,
+      details: `Dispatched field worker signup code email to ${maskedEmail} (provider=${inviteEmailRes.provider}, quota=${inviteEmailRes.remainingDailyQuota ?? 'unknown'})`,
+    });
+  }
+
   return {
     success: true,
     statusCode: 200,
@@ -695,5 +948,7 @@ export async function issueStateTeamInvitation(params: {
     expiresAt: invitation.expiresAt,
     deliveredTo: maskedEmail,
     plainInvitationCode: plainCode,
+    emailDispatched: inviteEmailRes.success,
+    emailError: inviteEmailRes.success ? undefined : inviteEmailRes.error,
   };
 }

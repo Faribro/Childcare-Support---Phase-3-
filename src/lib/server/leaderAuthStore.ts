@@ -21,6 +21,14 @@ export const LEADER_COOKIE_NAME = 'leader_session_id';
 export const LEADER_DEVICE_COOKIE_NAME = 'leader_device_binding';
 export const LEADER_IDLE_TIMEOUT_MS = 30 * 60 * 1000;       // 30 minutes
 export const LEADER_ABSOLUTE_LIFETIME_MS = 8 * 60 * 60 * 1000;  // 8 hours
+
+export function getEffectiveLeaderIdleTimeoutMs(): number {
+  const rawMinutes = Number(process.env.LEADERSHIP_IDLE_TIMEOUT_MINUTES);
+  if (Number.isFinite(rawMinutes) && rawMinutes >= 5 && rawMinutes <= 1440) {
+    return rawMinutes * 60 * 1000;
+  }
+  return LEADER_IDLE_TIMEOUT_MS;
+}
 export const CHALLENGE_TTL_MS = 10 * 60 * 1000;             // 10 minutes
 export const MAX_VERIFY_ATTEMPTS = 5;
 export const MAX_REQUESTS_15M = 3;
@@ -106,10 +114,11 @@ export interface LeaderAuthStore {
   revokeSession(sessionId: string): Promise<void>;
   revokeAllSessionsForLeader(leaderId: string): Promise<void>;
 
-  // Persistent identity inspection
+  // Persistent identity inspection & provisioning
   getLeaderIdentity(leaderId: string): Promise<LeaderIdentity | null>;
   getLeaderIdentityByEmail(email: string): Promise<LeaderIdentity | null>;
   listActiveLeaderIdentities(): Promise<LeaderIdentity[]>;
+  upsertLeaderIdentity?(identity: LeaderIdentity): Promise<LeaderIdentity>;
 
   clearAllForTesting?(): Promise<void>;
   setLeaderIdentityForTesting?(identity: LeaderIdentity): void;
@@ -215,6 +224,22 @@ export class MemoryLeaderAuthStore implements LeaderAuthStore {
 
   setLeaderIdentityForTesting(identity: LeaderIdentity): void {
     this.identities.set(identity.id, { ...identity });
+  }
+
+  async upsertLeaderIdentity(identity: LeaderIdentity): Promise<LeaderIdentity> {
+    const normalized: LeaderIdentity = {
+      ...identity,
+      email: identity.email.trim().toLowerCase(),
+      name: identity.name.trim(),
+      title: (identity.title || 'Programme Administrator').trim(),
+      role: 'LEADERSHIP',
+      allowedStates: Array.isArray(identity.allowedStates) && identity.allowedStates.length ? identity.allowedStates : ['*'],
+      allowedDistricts: Array.isArray(identity.allowedDistricts) && identity.allowedDistricts.length ? identity.allowedDistricts : ['*'],
+      isActive: identity.isActive !== false,
+      authVersion: Number(identity.authVersion || 1),
+    };
+    this.identities.set(normalized.id, normalized);
+    return { ...normalized };
   }
 
   async getLeaderIdentity(leaderId: string): Promise<LeaderIdentity | null> {
@@ -1326,7 +1351,7 @@ export class FirestoreLeaderAuthStore implements LeaderAuthStore {
       return null;
     }
     const lastActivity = typeof r.lastActivityAt === 'number' ? r.lastActivityAt : parseTimestamp(r.lastActivityAt);
-    if (lastActivity && (now - lastActivity > LEADER_IDLE_TIMEOUT_MS)) {
+    if (lastActivity && (now - lastActivity > getEffectiveLeaderIdleTimeoutMs())) {
       return null;
     }
 
@@ -1472,6 +1497,31 @@ export class FirestoreLeaderAuthStore implements LeaderAuthStore {
       authVersion: 1,
     }));
   }
+
+  async upsertLeaderIdentity(identity: LeaderIdentity): Promise<LeaderIdentity> {
+    const db = await this.getDb();
+    const now = Date.now();
+    const normalized: LeaderIdentity = {
+      ...identity,
+      email: identity.email.trim().toLowerCase(),
+      name: identity.name.trim(),
+      title: (identity.title || 'Programme Administrator').trim(),
+      role: 'LEADERSHIP',
+      allowedStates: ['*'],
+      allowedDistricts: ['*'],
+      isActive: identity.isActive !== false,
+      authVersion: Math.max(1, Number(identity.authVersion || 1)),
+    };
+    await db.collection(LEADER_IDENTITIES_COLLECTION).doc(normalized.id).set(
+      {
+        ...normalized,
+        updatedAt: now,
+        createdAt: now,
+      },
+      { merge: true }
+    );
+    return normalized;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1516,9 +1566,15 @@ export function getLeaderAuthStore(): LeaderAuthStore {
     return new UnavailableLeaderAuthStore('Database credentials missing in production/staging. Leadership auth disabled.');
   }
 
-  // Development environment fallback
+  // Development environment fallback shared across Next.js dev route bundles
   if (process.env.NODE_ENV === 'development') {
-    activeStoreInstance = new MemoryLeaderAuthStore();
+    const devGlobal = globalThis as typeof globalThis & {
+      __cscDevLeaderAuthStore?: MemoryLeaderAuthStore;
+    };
+    if (!devGlobal.__cscDevLeaderAuthStore) {
+      devGlobal.__cscDevLeaderAuthStore = new MemoryLeaderAuthStore();
+    }
+    activeStoreInstance = devGlobal.__cscDevLeaderAuthStore;
     return activeStoreInstance;
   }
 

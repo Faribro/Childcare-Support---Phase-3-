@@ -19,6 +19,7 @@ import {
 } from './leaderIdentityStore';
 import {
   getLeaderAuthStore,
+  getEffectiveLeaderIdleTimeoutMs,
   LEADER_COOKIE_NAME,
   LEADER_DEVICE_COOKIE_NAME,
   LEADER_IDLE_TIMEOUT_MS,
@@ -85,8 +86,8 @@ export async function validateLeaderSession(
     return null;
   }
 
-  // 2. Check 30-minute sliding idle timeout
-  if (now - session.lastActivityAt > LEADER_IDLE_TIMEOUT_MS) {
+  // 2. Check sliding idle timeout
+  if (now - session.lastActivityAt > getEffectiveLeaderIdleTimeoutMs()) {
     await store.revokeSession(sessionId).catch(() => {});
     return null;
   }

@@ -12,7 +12,6 @@ import { getDraftsCount, getAllDrafts, deleteDraft } from '@/lib/db/draftReposit
 import { getWaitingQueueCount, getLocalSyncedCount } from '@/lib/db/syncQueueRepository';
 import type { AssessmentRecord } from '@/types/domain';
 import { Plus, Loader2 } from 'lucide-react';
-import { AnimatedHeartUnlock } from '@/components/ui/AnimatedHeartUnlock';
 import { MiniatureGardenPlayground } from '@/components/garden/MiniatureGardenPlayground';
 import { MobileKoboHomeScreen } from '@/components/mobile/MobileKoboHomeScreen';
 import { DesktopComicWorkspace } from '@/components/dashboard/DesktopComicWorkspace';
@@ -21,6 +20,7 @@ import { submissionEvents } from '@/features/submission/submissionEvents';
 import { useEvaluationAccess, setEvaluationUnlocked } from '@/lib/auth/evaluationAccess';
 import { WelcomeKiteOnboardingModal } from '@/components/auth/WelcomeKiteOnboardingModal';
 import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
+import { subscribeSubmissionStatusChanged } from '@/lib/client/submissionSyncChannel';
 
 export default function FieldWorkspacePage() {
   const router = useRouter();
@@ -40,7 +40,7 @@ export default function FieldWorkspacePage() {
           (p.id ||
             p.googleEmail ||
             p.email ||
-            (p.name && p.name !== 'Field Caseworker' && p.assignedState))
+            (p.name && p.name !== 'Field Worker' && p.assignedState))
         ) {
           return true;
         }
@@ -149,69 +149,78 @@ export default function FieldWorkspacePage() {
   //    immediately (~5 ms) while the authoritative remote fetch runs in the
   //    background.  This eliminates the multi-second blank/skeleton delay
   //    reported in issue #41.
-  const refreshSubmitted = useCallback(async () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-
-    // Gate on session readiness: do not query protected endpoint if signed out or session not yet loaded
-    if (!isLoaded || !user?.isVerified) {
-      try {
-        const localCount = await getLocalSyncedCount();
-        if (isMountedRef.current) {
-          setSubmittedCount(localCount);
-          setSubmittedStatus('success');
-          setIsSubmittedLoading(false);
-          setServerScopeLabel('Sign in for server sync');
+  const refreshSubmitted = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = options?.silent === true;
+      if (abortControllerRef.current) {
+        if (silent) {
+          return;
         }
-      } catch (_) {
-        if (isMountedRef.current) {
-          setSubmittedCount(0);
-          setSubmittedStatus('success');
-          setIsSubmittedLoading(false);
-        }
+        abortControllerRef.current.abort();
       }
-      return;
-    }
 
-    if (isMountedRef.current) {
-      setIsSubmittedLoading(true);
-      setSubmittedStatus('loading');
-    }
-
-    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-    if (isOffline) {
-      try {
-        const localCount = await getLocalSyncedCount();
-        if (isMountedRef.current) {
-          setSubmittedCount(localCount);
-          setSubmittedStatus('offline');
-          setIsSubmittedLoading(false);
+      // Gate on session readiness: do not query protected endpoint if signed out or session not yet loaded
+      if (!isLoaded || !user?.isVerified) {
+        if (!silent) {
+          try {
+            const localCount = await getLocalSyncedCount();
+            if (isMountedRef.current) {
+              setSubmittedCount(localCount);
+              setSubmittedStatus('success');
+              setIsSubmittedLoading(false);
+              setServerScopeLabel('Sign in for server sync');
+            }
+          } catch (_) {
+            if (isMountedRef.current) {
+              setSubmittedCount(0);
+              setSubmittedStatus('success');
+              setIsSubmittedLoading(false);
+            }
+          }
         }
-      } catch (err) {
-        console.error('[FieldWorkspace] Failed to read local synced count:', err);
-        if (isMountedRef.current) {
-          setSubmittedCount((prev) => prev ?? 0);
-          setSubmittedStatus('offline');
-          setIsSubmittedLoading(false);
-        }
+        return;
       }
-      return;
-    }
+
+      if (!silent && isMountedRef.current) {
+        setIsSubmittedLoading(true);
+        setSubmittedStatus('loading');
+      }
+
+      const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      if (isOffline) {
+        if (!silent) {
+          try {
+            const localCount = await getLocalSyncedCount();
+            if (isMountedRef.current) {
+              setSubmittedCount(localCount);
+              setSubmittedStatus('offline');
+              setIsSubmittedLoading(false);
+            }
+          } catch (err) {
+            console.error('[FieldWorkspace] Failed to read local synced count:', err);
+            if (isMountedRef.current) {
+              setSubmittedCount((prev) => prev ?? 0);
+              setSubmittedStatus('offline');
+              setIsSubmittedLoading(false);
+            }
+          }
+        }
+        return;
+      }
 
     // ── Stale-while-revalidate: paint a local count immediately ──────────────
     // getLocalSyncedCount() is an IndexedDB point-read, typically resolves in
     // < 10 ms.  Showing it removes the perceptible loading gap while the
     // network round-trip (GAS backend, 1–12 s) completes in the background.
-    try {
-      const staleCount = await getLocalSyncedCount();
-      if (isMountedRef.current && staleCount > 0) {
-        setSubmittedCount(staleCount);
-        // Keep submittedStatus as 'loading' so the UI can still show a subtle
-        // "refreshing" indicator if desired; isSubmittedLoading stays true.
+    if (!silent) {
+      try {
+        const staleCount = await getLocalSyncedCount();
+        if (isMountedRef.current && staleCount > 0) {
+          setSubmittedCount(staleCount);
+        }
+      } catch (_) {
+        // Non-fatal — remote fetch continues regardless.
       }
-    } catch (_) {
-      // Non-fatal — remote fetch continues regardless.
     }
     // ── End stale-while-revalidate ───────────────────────────────────────────
 
@@ -298,20 +307,26 @@ export default function FieldWorkspacePage() {
       clearTimeout(timeoutId);
       if (!isMountedRef.current) return;
 
-      const isNetworkOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      if (!silent) {
+        const isNetworkOffline = typeof navigator !== 'undefined' && !navigator.onLine;
 
-      try {
-        const localCount = await getLocalSyncedCount();
-        if (isMountedRef.current) {
-          setSubmittedCount((prev) => (prev !== null ? prev : localCount));
-          setSubmittedStatus(isNetworkOffline ? 'offline' : 'error');
-          setIsSubmittedLoading(false);
+        try {
+          const localCount = await getLocalSyncedCount();
+          if (isMountedRef.current) {
+            setSubmittedCount((prev) => (prev !== null ? prev : localCount));
+            setSubmittedStatus(isNetworkOffline ? 'offline' : 'error');
+            setIsSubmittedLoading(false);
+          }
+        } catch (_) {
+          if (isMountedRef.current) {
+            setSubmittedStatus(isNetworkOffline ? 'offline' : 'error');
+            setIsSubmittedLoading(false);
+          }
         }
-      } catch (_) {
-        if (isMountedRef.current) {
-          setSubmittedStatus(isNetworkOffline ? 'offline' : 'error');
-          setIsSubmittedLoading(false);
-        }
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
       }
     }
   }, [user?.isVerified, isLoaded]);
@@ -333,11 +348,45 @@ export default function FieldWorkspacePage() {
     }
   }, [router]);
 
-  // Reactive sync when user session unlocks
+  // Reactive sync when user session unlocks + automatic background refresh for live 0->1 transitions
   useEffect(() => {
-    if (isLoaded && user?.isVerified) {
-      refreshSubmitted();
-    }
+    if (!isLoaded || !user?.isVerified) return;
+
+    refreshSubmitted();
+
+    const triggerSilentRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return;
+      }
+      refreshSubmitted({ silent: true });
+    };
+
+    const pollTimer = setInterval(triggerSilentRefresh, 4000);
+    const onFocus = () => triggerSilentRefresh();
+    const onOnline = () => refreshSubmitted({ silent: true });
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshSubmitted({ silent: true });
+      }
+    };
+    const unsubscribeChannel = subscribeSubmissionStatusChanged(() => {
+      refreshSubmitted({ silent: true });
+    });
+
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      clearInterval(pollTimer);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      unsubscribeChannel();
+    };
   }, [isLoaded, user?.isVerified, refreshSubmitted]);
 
   // Check for onboarding query flag on mount & custom events

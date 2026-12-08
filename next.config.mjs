@@ -44,9 +44,18 @@ const nextConfig = {
       'nodemailer',
       '@google-cloud/firestore',
       '@google-cloud/storage',
+      '@myriaddreamin/typst-ts-node-compiler',
+      'pdf-lib',
+      'sharp',
     ],
     outputFileTracingIncludes: {
       '/api/geocode/reverse': ['./public/data/india-pincodes.json.gz'],
+      '/api/submissions/[submissionId]/export': [
+        './public/fonts/**/*',
+        './public/alliance-india-logo.png',
+        './node_modules/@myriaddreamin/typst-ts-node-compiler/**/*',
+        './node_modules/@myriaddreamin/typst-ts-node-compiler-*/**/*',
+      ],
     },
   },
   async headers() {

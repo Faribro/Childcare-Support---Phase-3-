@@ -4,142 +4,76 @@
     <base target="_top" />
     <meta charset="utf-8" />
     <style>
-      * {
-        box-sizing: border-box;
-      }
+      * { box-sizing: border-box; }
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         margin: 0;
-        padding: 18px 20px 20px;
+        padding: 16px 18px 20px;
         color: #0f172a;
         background: #ffffff;
         font-size: 13px;
       }
-      .header {
-        border-bottom: 2px solid #0d9488;
-        padding-bottom: 10px;
-        margin-bottom: 14px;
-      }
-      .header h2 {
-        margin: 0;
-        font-size: 17px;
-        font-weight: 700;
-        color: #0f172a;
-      }
-      .header p {
-        margin: 4px 0 0;
-        font-size: 11.5px;
-        color: #475569;
-      }
-      .field {
-        margin-bottom: 12px;
-      }
-      .field label {
-        display: block;
-        font-size: 12px;
-        font-weight: 600;
-        color: #334155;
-        margin-bottom: 4px;
-      }
-      .field input,
-      .field select {
-        width: 100%;
-        padding: 8px 10px;
-        border: 1px solid #cbd5e1;
-        border-radius: 6px;
-        font-size: 13px;
-        color: #0f172a;
-        background: #fff;
-      }
-      .field input:focus,
-      .field select:focus {
-        outline: 2px solid #0d9488;
-        outline-offset: -1px;
-        border-color: #0d9488;
-      }
-      .numeric-panel {
-        margin-bottom: 12px;
-        padding: 10px 12px;
-        border-radius: 8px;
-        border: 1px solid #cbd5e1;
-        background: #f8fafc;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-      .numeric-panel-meta {
-        font-size: 11px;
-        color: #475569;
-        line-height: 1.35;
-      }
-      .numeric-panel-meta strong {
-        display: block;
-        font-size: 12px;
-        color: #1e293b;
-      }
-      .numeric-badge {
-        min-width: 68px;
-        text-align: center;
-        padding: 6px 10px;
-        border-radius: 6px;
-        background: #1e3a8a;
-        color: #ffffff;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 18px;
-        font-weight: 700;
-        letter-spacing: 0.14em;
-      }
-      .status-box {
-        min-height: 44px;
-        margin-bottom: 14px;
-        padding: 9px 11px;
-        border-radius: 6px;
-        font-size: 12px;
-        line-height: 1.4;
-        border: 1px solid #e2e8f0;
-        background: #f8fafc;
-        color: #475569;
-      }
-      .status-box.success {
-        border-color: #86efac;
-        background: #f0fdf4;
-        color: #166534;
-      }
-      .status-box.error {
-        border-color: #fca5a5;
-        background: #fef2f2;
-        color: #991b1b;
-      }
-      .actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-        margin-top: 8px;
-      }
-      .btn-send {
-        width: 100%;
-        padding: 10px 16px;
-        border: none;
-        border-radius: 6px;
-        background: #0d9488;
-        color: #ffffff;
-        font-size: 13.5px;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      .btn-send:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-      }
+      .header { border-bottom: 2px solid #0891b2; padding-bottom: 10px; margin-bottom: 12px; }
+      .header h2 { margin: 0; font-size: 16.5px; font-weight: 700; color: #0b3b52; }
+      .header p { margin: 4px 0 0; font-size: 11.5px; color: #475569; }
+      .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; background: #ecfeff; border: 1px solid #cffafe; padding: 4px; border-radius: 8px; }
+      .tab-btn { border: 0; background: transparent; padding: 7px 6px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: #155e75; cursor: pointer; }
+      .tab-btn.active { background: #ffffff; color: #0b3b52; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+      .row-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .hidden { display: none !important; }
+      .field { margin-bottom: 11px; }
+      .field label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+      .field input, .field select { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; color: #0f172a; background: #fff; }
+      .field input:focus, .field select:focus { outline: 2px solid #0891b2; outline-offset: -1px; border-color: #0891b2; }
+      .email-add-grid { display: grid; grid-template-columns: 1fr 1.2fr auto; gap: 6px; align-items: center; }
+      .email-add-grid input { padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; width: 100%; }
+      .chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+      .email-chip { display: inline-flex; align-items: center; gap: 6px; background: #ecfeff; border: 1px solid #67e8f9; color: #164e63; border-radius: 999px; padding: 3px 9px; font-size: 11.5px; font-weight: 600; }
+      .email-chip button { border: 0; background: transparent; color: #0e7490; font-weight: 700; cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; }
+      .numeric-panel { margin-bottom: 11px; padding: 9px 11px; border-radius: 8px; border: 1px solid #cbd5e1; background: #f8fafc; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+      .numeric-panel-meta { font-size: 11px; color: #475569; line-height: 1.35; }
+      .numeric-panel-meta strong { display: block; font-size: 12px; color: #1e293b; }
+      .numeric-badge { min-width: 68px; text-align: center; padding: 6px 10px; border-radius: 6px; background: #1e3a8a; color: #ffffff; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 17px; font-weight: 700; letter-spacing: 0.14em; }
+      .checklist { border: 1px solid #cbd5e1; border-radius: 6px; max-height: 125px; overflow-y: auto; background: #f8fafc; margin-bottom: 10px; }
+      .check-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12px; }
+      .check-row:last-child { border-bottom: 0; }
+      .check-row label { display: flex; align-items: center; gap: 7px; margin: 0; font-weight: 500; cursor: pointer; flex: 1; }
+      .badge-state { font-size: 10px; padding: 2px 6px; border-radius: 999px; font-weight: 600; }
+      .badge-approved { background: #dcfce7; color: #166534; }
+      .badge-invited { background: #dbeafe; color: #1e40af; }
+      .badge-pending { background: #f1f5f9; color: #64748b; }
+      .badge-dup { background: #fef3c7; color: #92400e; }
+      .badge-err { background: #fee2e2; color: #991b1b; }
+      .status-box { min-height: 40px; margin-bottom: 10px; padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4; border: 1px solid #e2e8f0; background: #f8fafc; color: #475569; }
+      .status-box.success { border-color: #86efac; background: #f0fdf4; color: #166534; }
+      .status-box.error { border-color: #fca5a5; background: #fef2f2; color: #991b1b; }
+      .preview-panel { display: none; margin-top: 10px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #f8fafc; }
+      .preview-panel.open { display: block; }
+      .preview-meta { font-size: 11.5px; color: #334155; margin-bottom: 8px; line-height: 1.45; }
+      .preview-frame { width: 100%; height: 165px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; }
+      .confirm-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; padding: 8px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; font-size: 11.5px; color: #78350f; }
+      .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+      .btn-send, .btn-primary { padding: 9px 14px; border: none; border-radius: 6px; background: #0d9488; color: #ffffff; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+      .btn-outline { padding: 9px 14px; border: 1px solid #99f6e4; border-radius: 6px; background: #f0fdfa; color: #0f766e; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+      .btn-send:disabled, .btn-primary:disabled, .btn-outline:disabled { opacity: 0.55; cursor: not-allowed; }
+      .link-btn { background: none; border: 0; color: #0f766e; font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 0; text-decoration: underline; }
+      .outcomes { margin-top: 10px; border: 1px solid #e2e8f0; border-radius: 6px; display: none; }
+      .outcomes.open { display: block; }
     </style>
   </head>
   <body>
     <div class="header">
-      <h2>State Code Invitation</h2>
-      <p>Issues a single-use, email-bound access invitation via the application server.</p>
+      <h2>State Code Invitation &amp; Welcome</h2>
+      <p>Operator: <strong><?= activeSenderHint || 'Google Workspace Admin' ?></strong> &bull; Strictly state-scoped dispatch via portal server.</p>
     </div>
 
+    <div class="tabs" role="tablist">
+      <button type="button" id="tabInviteBtn" class="tab-btn active" role="tab" aria-selected="true">Single-Use Invite</button>
+      <button type="button" id="tabAddMemberBtn" class="tab-btn" role="tab" aria-selected="false">+ Add State Member</button>
+      <button type="button" id="tabWelcomeBtn" class="tab-btn" role="tab" aria-selected="false">Welcome Email</button>
+    </div>
+
+    <!-- Tab A: Single-Use State Code Invitation (Preserves exact field DOM order) -->
     <form id="invitationForm" novalidate>
       <div class="field">
         <label for="recipientName">Recipient Name</label>
@@ -158,10 +92,15 @@
         </select>
       </div>
 
+      <div class="field">
+        <label for="inviteOrganization">Organization / Partner / SR</label>
+        <input id="inviteOrganization" name="organization" type="text" placeholder="Alliance India (optional)" maxlength="120" />
+      </div>
+
       <div id="numericPanel" class="numeric-panel" aria-live="polite">
         <div class="numeric-panel-meta">
-          <strong>LGD Numeric Code (Informational)</strong>
-          <span>Display reference only — not a login or invitation credential.</span>
+          <strong>State Gate Code (Informational)</strong>
+          <span>Scoped strictly to selected State &mdash; never bypasses approval or Login OTP.</span>
         </div>
         <div id="numericCodeValue" class="numeric-badge">---</div>
       </div>
@@ -171,9 +110,128 @@
       </div>
 
       <div class="actions">
+        <button id="previewInviteBtn" type="button" class="btn-outline">Preview Invitation Email</button>
         <button id="sendBtn" type="submit" class="btn-send">Send</button>
       </div>
     </form>
+
+    <!-- Tab B: State Team Launch Welcome Email (Preview -> Confirm -> Individualized Send) -->
+    <div id="welcomeSection" class="hidden">
+      <div class="field">
+        <label for="welcomeStateSelect">Select State / Union Territory</label>
+        <select id="welcomeStateSelect">
+          <option value="">-- Select State or UT --</option>
+        </select>
+      </div>
+
+      <div class="numeric-panel" aria-live="polite">
+        <div class="numeric-panel-meta">
+          <strong>State Gate Code &amp; Portal Link</strong>
+          <span id="welcomePortalHint">Select a State to load approved and active invited recipients.</span>
+        </div>
+        <div id="welcomeNumericBadge" class="numeric-badge">---</div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;font-size:11.5px;">
+        <span style="font-weight:600;color:#334155;">Eligible Recipients in Selected State</span>
+        <button type="button" id="selectAllStateBtn" class="link-btn">Select all eligible</button>
+      </div>
+      <div id="stateRecipientList" class="checklist">
+        <div class="check-row">Select a State above to load approved/invited coordinators.</div>
+      </div>
+
+      <div class="field">
+        <label for="welcomeEmailInput">Add Coordinator Email Address (Send Gate Code &amp; Warm Welcome)</label>
+        <div class="email-add-grid">
+          <input id="welcomeNameInput" type="text" placeholder="Full name (optional)" maxlength="120" />
+          <input id="welcomeEmailInput" type="email" placeholder="coordinator@allianceindia.org" maxlength="254" autocomplete="email" />
+          <button type="button" id="addWelcomeEmailBtn" class="btn-outline">+ Add Email</button>
+        </div>
+        <div id="welcomeCustomChips" class="chip-list" aria-live="polite"></div>
+      </div>
+
+      <div id="welcomeStatusBox" class="status-box" role="status" aria-live="polite">
+        Select existing coordinators above or add a coordinator email for the chosen State. Newly entered emails receive their State Gate Code, /staff/state/&lt;iso&gt; portal link, and warm welcome without auto-approval.
+      </div>
+
+      <div class="actions">
+        <button id="previewWelcomeBtn" type="button" class="btn-outline">Preview State Welcome Email</button>
+      </div>
+    </div>
+
+    <!-- Tab C: Add State Team Member (Exact App Signup Fields) -->
+    <div id="addMemberSection" class="hidden">
+      <div class="field">
+        <label for="stWorkEmail">Email address (organisation, Gmail, Outlook, etc.) *</label>
+        <input id="stWorkEmail" type="email" placeholder="coordinator@allianceindia.org or yourname@gmail.com" maxlength="254" autocomplete="email" />
+      </div>
+
+      <div class="row-2col">
+        <div class="field">
+          <label for="stFirstName">First Name *</label>
+          <input id="stFirstName" type="text" placeholder="Ramesh" maxlength="80" />
+        </div>
+        <div class="field">
+          <label for="stLastName">Last Name <span style="font-weight:400;color:#64748b;">(Optional)</span></label>
+          <input id="stLastName" type="text" placeholder="Kumar" maxlength="80" />
+        </div>
+      </div>
+
+      <div class="row-2col">
+        <div class="field">
+          <label for="stMemberState">State / Union Territory *</label>
+          <select id="stMemberState">
+            <option value="">-- Select State or UT --</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="stOrganization">Organization / Partner / SR *</label>
+          <input id="stOrganization" type="text" placeholder="Alliance India" maxlength="120" />
+        </div>
+      </div>
+
+      <div class="numeric-panel" aria-live="polite">
+        <div class="numeric-panel-meta">
+          <strong>Assigned State Gate Code &amp; Portal Route</strong>
+          <span id="stMemberPortalHint">Select a State above to assign State scope &amp; Gate PIN.</span>
+        </div>
+        <div id="stMemberGateBadge" class="numeric-badge">---</div>
+      </div>
+
+      <div class="field">
+        <label for="stMemberMode">Activation &amp; Email Dispatch Mode</label>
+        <select id="stMemberMode">
+          <option value="approve_and_welcome">Add &amp; Approve Immediately + Email Gate Code &amp; Warm Welcome</option>
+          <option value="issue_invitation">Issue Single-Use Onboarding Code + Email Invite</option>
+        </select>
+      </div>
+
+      <div id="addMemberStatusBox" class="status-box" role="status" aria-live="polite">
+        Captures the exact fields requested in the app&apos;s State Team signup form, provisions the coordinator server-side, and emails their 3-digit State Gate Code with a warm welcome.
+      </div>
+
+      <div class="actions">
+        <button id="createStateMemberBtn" type="button" class="btn-primary">Add State Team Member &amp; Email Code</button>
+      </div>
+    </div>
+
+    <div id="previewPanel" class="preview-panel" aria-live="polite">
+      <div id="previewMeta" class="preview-meta"></div>
+      <iframe id="previewFrame" class="preview-frame" title="State Team Email Preview"></iframe>
+      <label class="confirm-row" id="welcomeConfirmRow">
+        <input type="checkbox" id="confirmWelcomeChk" />
+        <span>I confirm exact State scope, recipients, subject, and preview text before individualized dispatch.</span>
+      </label>
+      <label id="welcomeDupRow" style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;color:#475569;">
+        <input type="checkbox" id="allowStateDupChk" />
+        <span>Allow resend to recipients already emailed within the past 24 hours</span>
+      </label>
+      <div class="actions" id="welcomeSendActions">
+        <button type="button" id="sendWelcomeBatchBtn" class="btn-primary" disabled>Send Individualized State Welcome Emails</button>
+      </div>
+    </div>
+
+    <div id="welcomeOutcomesBox" class="outcomes"></div>
 
     <script id="catalogData" type="application/json"><?!= stateCatalogJson ?></script>
     <script>
@@ -186,22 +244,109 @@
           catalog = [];
         }
 
+        var RAW_INIT_MODE = '<?= typeof initialMode !== "undefined" ? initialMode : "" ?>';
+        var INITIAL_MODE = (RAW_INIT_MODE && RAW_INIT_MODE.indexOf('<') === -1) ? RAW_INIT_MODE : 'invite';
+
         var stateByName = {};
         var stateSelect = document.getElementById('stateSelect');
+        var welcomeStateSelect = document.getElementById('welcomeStateSelect');
+        var stMemberStateSelect = document.getElementById('stMemberState');
         var numericCodeEl = document.getElementById('numericCodeValue');
+        var welcomeNumericEl = document.getElementById('welcomeNumericBadge');
+        var stMemberGateEl = document.getElementById('stMemberGateBadge');
         var statusBox = document.getElementById('statusBox');
+        var welcomeStatusBox = document.getElementById('welcomeStatusBox');
+        var addMemberStatusBox = document.getElementById('addMemberStatusBox');
         var form = document.getElementById('invitationForm');
+        var welcomeSection = document.getElementById('welcomeSection');
+        var addMemberSection = document.getElementById('addMemberSection');
+        var tabInviteBtn = document.getElementById('tabInviteBtn');
+        var tabAddMemberBtn = document.getElementById('tabAddMemberBtn');
+        var tabWelcomeBtn = document.getElementById('tabWelcomeBtn');
         var nameInput = document.getElementById('recipientName');
         var emailInput = document.getElementById('recipientEmail');
+        var inviteOrgInput = document.getElementById('inviteOrganization');
         var sendBtn = document.getElementById('sendBtn');
+
+        var lastWelcomeState = '';
+        var lastWelcomeEmails = [];
+        var lastWelcomeNames = {};
+        var lastFailedWelcome = [];
+        var customWelcomeRecipients = [];
+        var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+        function renderCustomWelcomeChips() {
+          var wrap = document.getElementById('welcomeCustomChips');
+          wrap.innerHTML = '';
+          customWelcomeRecipients.forEach(function (rec) {
+            var chip = document.createElement('span');
+            chip.className = 'email-chip';
+            chip.textContent = rec.name ? (rec.name + ' <' + rec.email + '>') : rec.email;
+            var rm = document.createElement('button');
+            rm.type = 'button';
+            rm.setAttribute('aria-label', 'Remove ' + rec.email);
+            rm.textContent = '×';
+            rm.onclick = function () {
+              customWelcomeRecipients = customWelcomeRecipients.filter(function (x) { return x.email !== rec.email; });
+              renderCustomWelcomeChips();
+            };
+            chip.appendChild(rm);
+            wrap.appendChild(chip);
+          });
+        }
+
+        function addCustomWelcomeFromInputs() {
+          var wEmailEl = document.getElementById('welcomeEmailInput');
+          var wNameEl = document.getElementById('welcomeNameInput');
+          var email = (wEmailEl && wEmailEl.value ? wEmailEl.value : '').trim().toLowerCase();
+          var name = (wNameEl && wNameEl.value ? wNameEl.value : '').trim();
+          if (!email || !EMAIL_RE.test(email)) {
+            setWelcomeStatus('error', 'Please enter a valid coordinator email address to add.');
+            return false;
+          }
+          var existingIdx = -1;
+          for (var i = 0; i < customWelcomeRecipients.length; i++) {
+            if (customWelcomeRecipients[i].email === email) { existingIdx = i; break; }
+          }
+          if (existingIdx >= 0) {
+            if (name) customWelcomeRecipients[existingIdx].name = name;
+          } else {
+            customWelcomeRecipients.push({ email: email, name: name });
+          }
+          renderCustomWelcomeChips();
+          wEmailEl.value = '';
+          wNameEl.value = '';
+          setWelcomeStatus('success', 'Added ' + email + ' to State welcome recipients.');
+          return true;
+        }
+
+        document.getElementById('addWelcomeEmailBtn').addEventListener('click', addCustomWelcomeFromInputs);
+        document.getElementById('welcomeEmailInput').addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            addCustomWelcomeFromInputs();
+          }
+        });
 
         for (var i = 0; i < catalog.length; i++) {
           var entry = catalog[i];
           stateByName[entry.canonicalName] = entry;
-          var opt = document.createElement('option');
-          opt.value = entry.canonicalName;
-          opt.textContent = entry.canonicalName;
-          stateSelect.appendChild(opt);
+          var opt1 = document.createElement('option');
+          opt1.value = entry.canonicalName;
+          opt1.textContent = entry.canonicalName;
+          stateSelect.appendChild(opt1);
+
+          var opt2 = document.createElement('option');
+          opt2.value = entry.canonicalName;
+          opt2.textContent = entry.canonicalName;
+          welcomeStateSelect.appendChild(opt2);
+
+          if (stMemberStateSelect) {
+            var opt3 = document.createElement('option');
+            opt3.value = entry.canonicalName;
+            opt3.textContent = entry.canonicalName;
+            stMemberStateSelect.appendChild(opt3);
+          }
         }
 
         function setStatus(type, msg) {
@@ -209,9 +354,383 @@
           statusBox.textContent = msg;
         }
 
+        function setWelcomeStatus(type, msg) {
+          welcomeStatusBox.className = 'status-box' + (type ? ' ' + type : '');
+          welcomeStatusBox.textContent = msg;
+        }
+
+        function setAddMemberStatus(type, msg) {
+          addMemberStatusBox.className = 'status-box' + (type ? ' ' + type : '');
+          addMemberStatusBox.textContent = msg;
+        }
+
+        function switchTab(mode) {
+          document.getElementById('previewPanel').className = 'preview-panel';
+          document.getElementById('welcomeOutcomesBox').className = 'outcomes';
+          form.classList.add('hidden');
+          welcomeSection.classList.add('hidden');
+          addMemberSection.classList.add('hidden');
+          tabInviteBtn.classList.remove('active');
+          tabAddMemberBtn.classList.remove('active');
+          tabWelcomeBtn.classList.remove('active');
+
+          if (mode === 'welcome') {
+            welcomeSection.classList.remove('hidden');
+            tabWelcomeBtn.classList.add('active');
+          } else if (mode === 'add_member') {
+            addMemberSection.classList.remove('hidden');
+            tabAddMemberBtn.classList.add('active');
+          } else {
+            form.classList.remove('hidden');
+            tabInviteBtn.classList.add('active');
+          }
+        }
+
+        tabInviteBtn.addEventListener('click', function () { switchTab('invite'); });
+        tabAddMemberBtn.addEventListener('click', function () { switchTab('add_member'); });
+        tabWelcomeBtn.addEventListener('click', function () { switchTab('welcome'); });
+        if (INITIAL_MODE === 'welcome_preview' || INITIAL_MODE === 'welcome_send') {
+          switchTab('welcome');
+        }
+
+        if (stMemberStateSelect) {
+          stMemberStateSelect.addEventListener('change', function () {
+            var selected = stateByName[stMemberStateSelect.value];
+            stMemberGateEl.textContent = selected ? (selected.stateGateCode || selected.lgdNumericCode) : '---';
+            document.getElementById('stMemberPortalHint').textContent = selected
+              ? ('Direct link: /staff/state/' + selected.isoCode.toLowerCase())
+              : 'Select a State above to assign State scope & Gate PIN.';
+          });
+        }
+
+        var createStateBtn = document.getElementById('createStateMemberBtn');
+        if (createStateBtn) {
+          createStateBtn.addEventListener('click', function () {
+            var workEmail = (document.getElementById('stWorkEmail').value || '').trim().toLowerCase();
+            var firstName = (document.getElementById('stFirstName').value || '').trim();
+            var lastName = (document.getElementById('stLastName').value || '').trim();
+            var assignedState = (stMemberStateSelect.value || '').trim();
+            var organization = (document.getElementById('stOrganization').value || '').trim();
+            var dispatchMode = document.getElementById('stMemberMode').value || 'approve_and_welcome';
+
+            if (!workEmail || !EMAIL_RE.test(workEmail)) {
+              setAddMemberStatus('error', 'Please enter a valid coordinator Email address.');
+              return;
+            }
+            if (firstName.length < 2) {
+              setAddMemberStatus('error', 'Please enter First Name (at least 2 characters).');
+              return;
+            }
+            if (!assignedState || !stateByName[assignedState]) {
+              setAddMemberStatus('error', 'Please select a State / Union Territory.');
+              return;
+            }
+            if (organization.length < 2) {
+              setAddMemberStatus('error', 'Please enter Organization / Partner / SR (at least 2 characters).');
+              return;
+            }
+            if (typeof google === 'undefined' || !google.script || !google.script.run) {
+              setAddMemberStatus('error', 'Apps Script runtime unavailable in this context.');
+              return;
+            }
+
+            createStateBtn.disabled = true;
+            createStateBtn.textContent = 'Adding & Emailing...';
+            setAddMemberStatus('', 'Provisioning coordinator in portal & sending State Gate Code email...');
+            google.script.run
+              .withSuccessHandler(function (res) {
+                createStateBtn.disabled = false;
+                createStateBtn.textContent = 'Add State Team Member & Email Code';
+                if (res && res.ok) {
+                  setAddMemberStatus('success', res.message || 'State Team member added & emailed.');
+                  document.getElementById('stWorkEmail').value = '';
+                  document.getElementById('stFirstName').value = '';
+                  document.getElementById('stLastName').value = '';
+                  document.getElementById('stOrganization').value = '';
+                  stMemberStateSelect.value = '';
+                  stMemberGateEl.textContent = '---';
+                } else {
+                  setAddMemberStatus('error', (res && res.message) || 'Failed to add State Team member.');
+                }
+              })
+              .withFailureHandler(function (err) {
+                createStateBtn.disabled = false;
+                createStateBtn.textContent = 'Add State Team Member & Email Code';
+                setAddMemberStatus('error', (err && err.message) ? err.message : 'Apps Script error.');
+              })
+              .submitAddStateTeamMember({
+                workEmail: workEmail,
+                firstName: firstName,
+                lastName: lastName,
+                assignedState: assignedState,
+                organization: organization,
+                dispatchMode: dispatchMode
+              });
+          });
+        }
+
         stateSelect.addEventListener('change', function () {
           var selected = stateByName[stateSelect.value];
-          numericCodeEl.textContent = selected ? selected.lgdNumericCode : '---';
+          numericCodeEl.textContent = selected ? (selected.stateGateCode || selected.lgdNumericCode) : '---';
+        });
+
+        welcomeStateSelect.addEventListener('change', function () {
+          var selected = stateByName[welcomeStateSelect.value];
+          welcomeNumericEl.textContent = selected ? (selected.stateGateCode || selected.lgdNumericCode) : '---';
+          document.getElementById('previewPanel').className = 'preview-panel';
+          document.getElementById('welcomeOutcomesBox').className = 'outcomes';
+          var listEl = document.getElementById('stateRecipientList');
+          if (!selected) {
+            listEl.innerHTML = '<div class="check-row">Select a State above to load approved/invited coordinators.</div>';
+            return;
+          }
+          document.getElementById('welcomePortalHint').textContent =
+            'Route slug: /staff/state/' + selected.isoCode.toLowerCase();
+          listEl.innerHTML = '<div class="check-row">Loading eligible recipients for ' + selected.canonicalName + '...</div>';
+
+          if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+          google.script.run
+            .withSuccessHandler(function (res) {
+              listEl.innerHTML = '';
+              if (!res || !res.ok) {
+                listEl.innerHTML = '<div class="check-row">Unable to load recipients: ' + ((res && res.message) || 'Error') + '</div>';
+                return;
+              }
+              if (!res.recipients.length) {
+                listEl.innerHTML = '<div class="check-row">No pre-registered coordinators yet for ' + res.stateName + ' — enter an email address below to send Gate Code &amp; warm welcome.</div>';
+                return;
+              }
+              res.recipients.forEach(function (rec) {
+                var row = document.createElement('div');
+                row.className = 'check-row';
+                var label = document.createElement('label');
+                var chk = document.createElement('input');
+                chk.type = 'checkbox';
+                chk.value = rec.email;
+                chk.disabled = !rec.eligibleForWelcome;
+                chk.checked = Boolean(rec.eligibleForWelcome);
+                var span = document.createElement('span');
+                span.textContent = rec.name + ' (' + rec.email + ')';
+                label.appendChild(chk);
+                label.appendChild(span);
+                row.appendChild(label);
+
+                var badge = document.createElement('span');
+                badge.className = 'badge-state ' + (
+                  rec.sourceStatus === 'APPROVED' ? 'badge-approved' :
+                  rec.sourceStatus === 'INVITED' ? 'badge-invited' : 'badge-pending'
+                );
+                badge.textContent = rec.sourceStatus;
+                row.appendChild(badge);
+                listEl.appendChild(row);
+              });
+            })
+            .withFailureHandler(function (err) {
+              listEl.innerHTML = '<div class="check-row">Error loading recipients.</div>';
+            })
+            .fetchStateWelcomeRecipients(selected.canonicalName);
+        });
+
+        document.getElementById('selectAllStateBtn').addEventListener('click', function () {
+          var boxes = document.querySelectorAll('#stateRecipientList input[type="checkbox"]:not(:disabled)');
+          for (var i = 0; i < boxes.length; i++) boxes[i].checked = true;
+        });
+
+        document.getElementById('confirmWelcomeChk').addEventListener('change', function (e) {
+          document.getElementById('sendWelcomeBatchBtn').disabled = !e.target.checked;
+        });
+
+        function renderPreviewPanel(p, showBatchConfirm) {
+          var metaEl = document.getElementById('previewMeta');
+          metaEl.textContent =
+            'Role/State: ' + p.roleLabel +
+            ' | Gate Code: ' + p.stateGateCode +
+            ' | Link: ' + p.signInUrl +
+            ' | Subject: ' + p.subject +
+            ' | Recipients (' + p.recipients.length + '): ' +
+            p.recipients.map(function (r) { return r.email + (r.hasRecentDuplicate ? ' [sent <24h]' : ''); }).join(', ');
+          document.getElementById('previewFrame').srcdoc = p.html || '';
+          document.getElementById('welcomeConfirmRow').style.display = showBatchConfirm ? 'flex' : 'none';
+          document.getElementById('welcomeDupRow').style.display = showBatchConfirm ? 'flex' : 'none';
+          document.getElementById('welcomeSendActions').style.display = showBatchConfirm ? 'flex' : 'none';
+          document.getElementById('confirmWelcomeChk').checked = false;
+          document.getElementById('sendWelcomeBatchBtn').disabled = true;
+          document.getElementById('previewPanel').className = 'preview-panel open';
+        }
+
+        function renderWelcomeOutcomes(outcomes) {
+          var box = document.getElementById('welcomeOutcomesBox');
+          box.innerHTML = '';
+          lastFailedWelcome = [];
+          if (!outcomes || !outcomes.length) { box.className = 'outcomes'; return; }
+          box.className = 'outcomes open';
+          outcomes.forEach(function (item) {
+            var row = document.createElement('div');
+            row.className = 'check-row';
+            var left = document.createElement('span');
+            left.textContent = (item.recipientName ? item.recipientName + ' — ' : '') + item.recipientEmail;
+            var right = document.createElement('span');
+            if (item.status === 'SENT') {
+              right.className = 'badge-state badge-approved';
+              right.textContent = 'Sent (#' + (item.attemptNumber || 1) + ')';
+            } else if (item.status === 'SKIPPED_DUPLICATE') {
+              right.className = 'badge-state badge-dup';
+              right.textContent = 'Duplicate Skipped';
+            } else {
+              right.className = 'badge-state badge-err';
+              right.textContent = 'Failed: ' + (item.error || 'Error');
+              lastFailedWelcome.push(item);
+            }
+            row.appendChild(left);
+            row.appendChild(right);
+            box.appendChild(row);
+          });
+
+          if (lastFailedWelcome.length) {
+            var bar = document.createElement('div');
+            bar.style.cssText = 'padding:8px 10px;text-align:right;background:#fff1f2;';
+            var retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'btn-primary';
+            retryBtn.textContent = 'Retry Failed (' + lastFailedWelcome.length + ')';
+            retryBtn.onclick = function () {
+              dispatchWelcomeBatch(
+                lastWelcomeState,
+                lastFailedWelcome.map(function (f) { return f.recipientEmail; }),
+                lastFailedWelcome[0].deliveryId
+              );
+            };
+            bar.appendChild(retryBtn);
+            box.appendChild(bar);
+          }
+        }
+
+        function collectWelcomeSelection() {
+          var boxes = document.querySelectorAll('#stateRecipientList input[type="checkbox"]:checked');
+          var emails = [];
+          var names = {};
+          var seen = {};
+          function addEmail(email, name) {
+            var norm = (email || '').trim().toLowerCase();
+            if (!norm) return;
+            if (!seen[norm]) {
+              seen[norm] = true;
+              emails.push(norm);
+            }
+            if (name && name.trim()) {
+              names[norm] = name.trim();
+            }
+          }
+
+          for (var i = 0; i < boxes.length; i++) {
+            addEmail(boxes[i].value, '');
+          }
+          customWelcomeRecipients.forEach(function (rec) {
+            addEmail(rec.email, rec.name || '');
+          });
+
+          var typedEmail = (document.getElementById('welcomeEmailInput').value || '').trim().toLowerCase();
+          var typedName = (document.getElementById('welcomeNameInput').value || '').trim();
+          if (typedEmail) {
+            if (!EMAIL_RE.test(typedEmail)) {
+              return { error: 'Enter a valid coordinator email address in the email input bar.' };
+            }
+            addEmail(typedEmail, typedName);
+          }
+          return { emails: emails, names: names };
+        }
+
+        document.getElementById('previewWelcomeBtn').addEventListener('click', function () {
+          var assignedState = (welcomeStateSelect.value || '').trim();
+          var collected = collectWelcomeSelection();
+          if (collected.error) {
+            setWelcomeStatus('error', collected.error);
+            return;
+          }
+          if (!assignedState || !collected.emails.length) {
+            setWelcomeStatus('error', 'Select a State and choose or enter at least one coordinator email address to preview.');
+            return;
+          }
+          setWelcomeStatus('', 'Generating State Team welcome preview...');
+          google.script.run
+            .withSuccessHandler(function (res) {
+              if (!res || !res.ok || !res.preview) {
+                setWelcomeStatus('error', (res && res.message) || 'Failed to preview welcome email.');
+                return;
+              }
+              lastWelcomeState = res.preview.stateName;
+              lastWelcomeEmails = res.preview.recipients.map(function (r) { return r.email; });
+              lastWelcomeNames = collected.names;
+              renderPreviewPanel(res.preview, true);
+              setWelcomeStatus('success', 'Preview generated for ' + res.preview.stateName + '. Confirm below to send.');
+            })
+            .withFailureHandler(function (err) {
+              setWelcomeStatus('error', (err && err.message) || 'Preview failed.');
+            })
+            .submitStateWelcomePreview({
+              assignedState: assignedState,
+              targetEmails: collected.emails,
+              recipientNames: collected.names
+            });
+        });
+
+        function dispatchWelcomeBatch(assignedState, emails, retryDeliveryId) {
+          var sendWelcomeBtn = document.getElementById('sendWelcomeBatchBtn');
+          sendWelcomeBtn.disabled = true;
+          setWelcomeStatus('', 'Sending individualized State Team welcome emails...');
+          google.script.run
+            .withSuccessHandler(function (res) {
+              sendWelcomeBtn.disabled = !document.getElementById('confirmWelcomeChk').checked;
+              if (res && res.ok) {
+                setWelcomeStatus('success', res.message || 'State Team welcome emails dispatched.');
+                renderWelcomeOutcomes(res.outcomes || []);
+              } else {
+                setWelcomeStatus('error', (res && res.message) || 'Dispatch failed.');
+              }
+            })
+            .withFailureHandler(function (err) {
+              sendWelcomeBtn.disabled = !document.getElementById('confirmWelcomeChk').checked;
+              setWelcomeStatus('error', (err && err.message) || 'Dispatch error.');
+            })
+            .submitStateWelcomeDispatch({
+              assignedState: assignedState,
+              targetEmails: emails,
+              recipientNames: lastWelcomeNames,
+              confirmedPreview: true,
+              allowDuplicateResend: Boolean(document.getElementById('allowStateDupChk').checked),
+              retryDeliveryId: retryDeliveryId || undefined
+            });
+        }
+
+        document.getElementById('sendWelcomeBatchBtn').addEventListener('click', function () {
+          dispatchWelcomeBatch(lastWelcomeState, lastWelcomeEmails);
+        });
+
+        document.getElementById('previewInviteBtn').addEventListener('click', function () {
+          var recipientName = (nameInput.value || '').trim();
+          var recipientEmail = (emailInput.value || '').trim().toLowerCase();
+          var assignedState = (stateSelect.value || '').trim();
+          if (!recipientEmail || !assignedState) {
+            setStatus('error', 'Enter Recipient Email and State before previewing.');
+            return;
+          }
+          google.script.run
+            .withSuccessHandler(function (res) {
+              if (!res || !res.ok || !res.preview) {
+                setStatus('error', (res && res.message) || 'Failed to render invitation preview.');
+                return;
+              }
+              renderPreviewPanel(res.preview, false);
+              setStatus('success', 'Invitation preview ready below. Click Send to issue and email the single-use code.');
+            })
+            .withFailureHandler(function (err) {
+              setStatus('error', (err && err.message) || 'Preview failed.');
+            })
+            .submitStateInvitationPreview({
+              recipientName: recipientName,
+              recipientEmail: recipientEmail,
+              assignedState: assignedState
+            });
         });
 
         form.addEventListener('submit', function (e) {
@@ -219,6 +738,7 @@
           var recipientName = (nameInput.value || '').trim();
           var recipientEmail = (emailInput.value || '').trim().toLowerCase();
           var assignedState = (stateSelect.value || '').trim();
+          var organization = inviteOrgInput ? (inviteOrgInput.value || '').trim() : '';
 
           if (!recipientName || recipientName.length < 2) {
             setStatus('error', 'Please enter the recipient name (at least 2 characters).');
@@ -264,7 +784,8 @@
             .submitStateCodeInvitation({
               recipientName: recipientName,
               recipientEmail: recipientEmail,
-              assignedState: assignedState
+              assignedState: assignedState,
+              organization: organization
             });
         });
       })();

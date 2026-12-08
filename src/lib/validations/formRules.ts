@@ -617,9 +617,12 @@ export function validateField(
   }
 
   if (fieldKey === 'demographics.contactNumber' || fieldKey === 'contactNumber') {
-    const val = (getFieldValue(data, 'demographics.contactNumber') || getFieldValue(data, 'demographics.caregiverPhone') || '').toString().trim();
-    if (!val || !/^[6-9]\d{9}$/.test(val)) {
-      return createErr('Must be a valid 10-digit Indian mobile number starting with 6-9.');
+    const noPhoneAvailable = Boolean(getFieldValue(data, 'demographics.noPhoneAvailable') || getFieldValue(data, 'noPhoneAvailable'));
+    if (!noPhoneAvailable) {
+      const val = (getFieldValue(data, 'demographics.contactNumber') || getFieldValue(data, 'demographics.caregiverPhone') || '').toString().trim();
+      if (!val || !/^[6-9]\d{9}$/.test(val)) {
+        return createErr('Must be a valid 10-digit Indian mobile number starting with 6-9.');
+      }
     }
   }
 
@@ -1025,6 +1028,7 @@ export function validateSection(
       'caregiverConsent.consentProvided',
       'caregiverConsent.caregiverName',
       'caregiverConsent.caregiverRelationship',
+      'demographics.contactNumber',
       'caregiverConsent.signature',
     ],
     demographics: [
@@ -1033,7 +1037,6 @@ export function validateSection(
       'demographics.dob',
       'demographics.gender',
       'demographics.orphanStatus',
-      'demographics.contactNumber',
       'demographics.fullAddress',
       'demographics.state',
       'demographics.district',

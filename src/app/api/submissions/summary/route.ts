@@ -133,7 +133,9 @@ export async function GET(req: NextRequest) {
     const effectiveDistrictFilter =
       districtParam && districtParam.toUpperCase() !== 'ALL'
         ? districtParam
-        : !effectiveScope.allowedDistricts.includes('*') && effectiveScope.allowedDistricts.length === 1
+        : effectiveScope.role !== 'FIELD_USER' &&
+            !effectiveScope.allowedDistricts.includes('*') &&
+            effectiveScope.allowedDistricts.length === 1
           ? effectiveScope.allowedDistricts[0]
           : districtParam;
 

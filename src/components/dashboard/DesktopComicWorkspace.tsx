@@ -419,11 +419,11 @@ export function DesktopComicWorkspace({
         )}
 
         {/* ── 1. OPEN COSMIC HERO LAUNCH ROW ── */}
-        <div className="flex items-center justify-between gap-4 pt-1">
-          {/* Floating White Title + Frosted Heart Badge */}
-          <div className="flex items-center gap-3.5 flex-wrap">
+        <div className="flex items-center justify-between gap-3 pt-1">
+          {/* Floating White Title + Fixed Heart Trigger (never wraps onto lower line at 768px) */}
+          <div className="flex items-center gap-2.5 flex-nowrap min-w-0">
             <h2
-              className="text-2xl lg:text-3xl font-black text-white tracking-tight"
+              className="text-xl lg:text-3xl font-black text-white tracking-tight leading-tight truncate"
               style={{
                 textShadow:
                   '0 2px 4px rgba(6,24,78,0.85), 0 1px 0 rgba(8,28,78,0.95), 0 -1px 0 rgba(8,28,78,0.85), 1px 0 0 rgba(8,28,78,0.85), -1px 0 0 rgba(8,28,78,0.85)',

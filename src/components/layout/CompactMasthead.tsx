@@ -7,7 +7,6 @@ import { usePathname } from 'next/navigation';
 import {
   Wifi,
   WifiOff,
-  RefreshCw,
   Shield,
   Lock,
   Unlock,
@@ -15,6 +14,7 @@ import {
   Activity,
 } from 'lucide-react';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import { hasHeartGateUnlocked, HEART_GATE_UNLOCKED_EVENT } from '@/lib/auth/heartGate';
 import { useSubmissionSummary } from '@/hooks/useSubmissionSummary';
 import { EvaluationLoginModal } from '@/components/auth/EvaluationLoginModal';
 import { ProfileMenu } from '@/components/layout/ProfileMenu';
@@ -28,6 +28,7 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
   const [isOnline, setIsOnline] = useState(true);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [requireAccessCodeGate, setRequireAccessCodeGate] = useState(false);
+  const [heartGateUnlocked, setHeartGateUnlocked] = useState(false);
   const pathname = usePathname();
   const { isUnlocked, user } = useEvaluationAccess();
   const summary = useSubmissionSummary({ enabled: submittedCount === undefined });
@@ -41,10 +42,18 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setIsOnline(navigator.onLine);
+      setHeartGateUnlocked(hasHeartGateUnlocked());
       const handleOnline = () => setIsOnline(true);
       const handleOffline = () => setIsOnline(false);
+      const syncHeartGate = () => setHeartGateUnlocked(hasHeartGateUnlocked());
 
       const handleOpenLogin = (evt: Event) => {
+        // Never open Staff Access PIN/login modal unless evaluation is already unlocked
+        // or the Heart 1->3->2 sequence has unlocked the gate in this session.
+        const gateReady = hasHeartGateUnlocked();
+        if (!isUnlocked && !gateReady) {
+          return;
+        }
         const detail = (evt as CustomEvent<{ requireAccessCodeGate?: boolean }>)?.detail;
         setRequireAccessCodeGate(
           typeof detail?.requireAccessCodeGate === 'boolean' ? detail.requireAccessCodeGate : !isUnlocked
@@ -52,11 +61,13 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
         setIsLoginModalOpen(true);
       };
       window.addEventListener('child_nutrition:open_login_modal', handleOpenLogin);
+      window.addEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
       window.addEventListener('online', handleOnline);
       window.addEventListener('offline', handleOffline);
 
       return () => {
         window.removeEventListener('child_nutrition:open_login_modal', handleOpenLogin);
+        window.removeEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('offline', handleOffline);
       };
@@ -77,7 +88,92 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
 
   const headerRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHoveringRef = useRef(false);
+  const isFocusWithinRef = useRef(false);
   const [isDisintegrated, setIsDisintegrated] = useState(false);
+
+  const autoHideActive = Boolean(isEvalRole || user?.isVerified);
+  const [isHeaderVisible, setIsHeaderVisible] = useState(true);
+
+  const clearHideTimer = () => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  };
+
+  const hasExpandedMenuInsideHeader = (): boolean => {
+    return Boolean(headerRef.current?.querySelector('[aria-expanded="true"]'));
+  };
+
+  const scheduleHideAfter = (delayMs: number) => {
+    clearHideTimer();
+    if (!autoHideActive || typeof window === 'undefined') return;
+    hideTimerRef.current = setTimeout(() => {
+      if (isHoveringRef.current || isFocusWithinRef.current || isLoginModalOpen || hasExpandedMenuInsideHeader()) {
+        return;
+      }
+      setIsHeaderVisible(false);
+    }, delayMs);
+  };
+
+  // Android-style header: show for 5s after login, then slide up & hide; reappear when cursor moves to top
+  useEffect(() => {
+    if (!autoHideActive) {
+      clearHideTimer();
+      setIsHeaderVisible(true);
+      return;
+    }
+
+    setIsHeaderVisible(true);
+    scheduleHideAfter(5000);
+
+    let touchStartY: number | null = null;
+
+    const revealHeader = (holdDelayMs = 2200) => {
+      setIsHeaderVisible(true);
+      scheduleHideAfter(holdDelayMs);
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (e.clientY <= 24) {
+        revealHeader(2200);
+      }
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches?.[0]?.clientY ?? null;
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (touchStartY !== null && touchStartY <= 56 && e.touches?.[0]) {
+        if (e.touches[0].clientY - touchStartY > 18) {
+          revealHeader(4000);
+          touchStartY = null;
+        }
+      }
+    };
+
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    window.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('touchmove', handleTouchMove, { passive: true });
+
+    return () => {
+      clearHideTimer();
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('touchmove', handleTouchMove);
+    };
+  }, [autoHideActive]);
+
+  useEffect(() => {
+    if (!autoHideActive) return;
+    if (isLoginModalOpen) {
+      clearHideTimer();
+      setIsHeaderVisible(true);
+    }
+  }, [autoHideActive, isLoginModalOpen]);
 
   const triggerDisintegration = () => {
     if (!headerRef.current || !canvasRef.current) return;
@@ -158,14 +254,60 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
   }, []);
 
   return (
-    <header
-      ref={headerRef}
-      className={`sticky top-0 z-40 w-full transition-all duration-500 bg-transparent select-none ${
-        isDisintegrated
-          ? 'opacity-0 pointer-events-none -translate-y-4 scale-[0.98]'
-          : 'opacity-100 pointer-events-auto'
-      }`}
-    >
+    <>
+      {autoHideActive && !isHeaderVisible && !isDisintegrated && (
+        <div
+          aria-hidden="true"
+          data-testid="masthead-top-reveal-zone"
+          onMouseEnter={() => {
+            setIsHeaderVisible(true);
+            scheduleHideAfter(2200);
+          }}
+          className="fixed top-0 left-0 right-0 h-4 z-40 bg-transparent"
+        />
+      )}
+
+      <header
+        ref={headerRef}
+        data-auto-hide={autoHideActive ? 'true' : 'false'}
+        data-header-visible={isHeaderVisible ? 'true' : 'false'}
+        onMouseEnter={() => {
+          isHoveringRef.current = true;
+          if (autoHideActive) {
+            clearHideTimer();
+            setIsHeaderVisible(true);
+          }
+        }}
+        onMouseLeave={() => {
+          isHoveringRef.current = false;
+          if (autoHideActive) {
+            scheduleHideAfter(1600);
+          }
+        }}
+        onFocusCapture={() => {
+          isFocusWithinRef.current = true;
+          if (autoHideActive) {
+            clearHideTimer();
+            setIsHeaderVisible(true);
+          }
+        }}
+        onBlurCapture={(e) => {
+          const nextFocused = e.relatedTarget as Node | null;
+          if (!nextFocused || !headerRef.current?.contains(nextFocused)) {
+            isFocusWithinRef.current = false;
+            if (autoHideActive) {
+              scheduleHideAfter(1600);
+            }
+          }
+        }}
+        className={`${autoHideActive ? 'fixed top-0 left-0 right-0' : 'sticky top-0'} z-40 w-full transition-all duration-300 ease-out bg-transparent select-none ${
+          isDisintegrated
+            ? 'opacity-0 pointer-events-none -translate-y-4 scale-[0.98]'
+            : autoHideActive && !isHeaderVisible
+              ? '-translate-y-full opacity-0 pointer-events-none'
+              : 'translate-y-0 opacity-100 pointer-events-auto'
+        }`}
+      >
       <canvas
         ref={canvasRef}
         className="fixed inset-0 pointer-events-none z-50"
@@ -274,28 +416,10 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
                 >
                   <span>Analytics</span>
                 </Link>
-
-                {/* Tab 4: Field Workers */}
-                <Link
-                  href="/supervisor/field-workers"
-                  aria-current={pathname?.startsWith('/supervisor/field-workers') ? 'page' : undefined}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all duration-200 select-none ${
-                    pathname?.startsWith('/supervisor/field-workers')
-                      ? 'text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-                  }`}
-                  style={
-                    pathname?.startsWith('/supervisor/field-workers')
-                      ? { background: 'linear-gradient(135deg, #2563EB 0%, #155AD1 100%)' }
-                      : undefined
-                  }
-                >
-                  <span>Field Workers</span>
-                </Link>
               </div>
               )
             ) : (
-              /* Field Caseworker & Signed-out Dock: Forms, Submitted Surveys, Evaluation */
+              /* Field Worker & Signed-out Dock: Forms, Submitted Surveys, Evaluation */
               <div className="flex items-center p-1 rounded-full bg-[#EFF6FF] border border-blue-100/80 gap-1 shadow-2xs">
                 {/* Tab 1: Forms */}
                 <Link
@@ -382,12 +506,25 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
                 ) : (
                   <button
                     type="button"
+                    disabled={!heartGateUnlocked}
+                    aria-disabled={!heartGateUnlocked}
                     onClick={() => {
+                      if (!heartGateUnlocked && !hasHeartGateUnlocked()) {
+                        return;
+                      }
                       setRequireAccessCodeGate(true);
                       setIsLoginModalOpen(true);
                     }}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-white/70 cursor-pointer transition-all select-none"
-                    title="Sign in for Staff Access"
+                    className={
+                      heartGateUnlocked
+                        ? 'flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-white/70 cursor-pointer transition-all select-none'
+                        : 'flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-400 bg-slate-100/70 opacity-65 cursor-not-allowed transition-all select-none'
+                    }
+                    title={
+                      heartGateUnlocked
+                        ? 'Sign in for Staff Access'
+                        : 'Staff Access Locked — Tap your Administration or State cadence on the Heart first'
+                    }
                     aria-label="Staff Access Locked - Sign in to access"
                   >
                     <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -444,18 +581,6 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
 
             {/* Profile Menu Trigger (Blazing Solar Comet Pill or Solar Avatar) */}
             <ProfileMenu />
-
-            {/* Refresh / Sync Button (Hidden on Form Pages) */}
-            {!isFormRoute && (
-              <Link
-                href="/assessment/sync"
-                className="h-9 w-9 rounded-full bg-[rgba(239,246,255,0.95)] border border-[rgba(191,219,254,0.9)] flex items-center justify-center text-sky-700 hover:bg-sky-100 active:scale-95 transition-all shadow-2xs"
-                title="Open Sync Centre"
-                aria-label={`Open Sync Centre, ${effectivePending} pending`}
-              >
-                <RefreshCw className={`w-4 h-4 ${effectivePending > 0 ? 'animate-spin' : ''}`} />
-              </Link>
-            )}
           </div>
         </div>
       </div>
@@ -521,32 +646,28 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
           {/* Profile Menu Trigger */}
           <ProfileMenu />
 
-          {/* Right Action: Sync Centre for Field, Quick Linelist only when Eval is outside /supervisor* */}
-          {!isFormRoute && (
-            isEvalRole ? (
-              !isSupervisorActive ? (
-                <Link
-                  href="/supervisor/assessments"
-                  className="relative h-8 w-8 rounded-full bg-[rgba(239,246,255,0.95)] border border-[rgba(191,219,254,0.9)] flex items-center justify-center text-sky-700 active:bg-sky-100 transition-colors"
-                  title="Beneficiary Linelist"
-                  aria-label="Beneficiary Linelist"
-                >
-                  <TableProperties className="h-3.5 w-3.5" />
-                </Link>
-              ) : null
-            ) : (
-              <Link
-                href="/assessment/sync"
-                className="relative h-8 w-8 rounded-full bg-[rgba(239,246,255,0.95)] border border-[rgba(191,219,254,0.9)] flex items-center justify-center text-sky-700 active:bg-sky-100 transition-colors"
-                title="Open Sync Centre"
-                aria-label={`Open Sync Centre, ${effectivePending} pending`}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </Link>
-            )
+          {/* Quick Linelist only when Eval is outside /supervisor* */}
+          {!isFormRoute && isEvalRole && !isSupervisorActive && (
+            <Link
+              href="/supervisor/assessments"
+              className="relative h-8 w-8 rounded-full bg-[rgba(239,246,255,0.95)] border border-[rgba(191,219,254,0.9)] flex items-center justify-center text-sky-700 active:bg-sky-100 transition-colors"
+              title="Beneficiary Linelist"
+              aria-label="Beneficiary Linelist"
+            >
+              <TableProperties className="h-3.5 w-3.5" />
+            </Link>
           )}
         </div>
       </div>
     </header>
+      {autoHideActive && (
+        <div
+          aria-hidden="true"
+          className={`w-full transition-all duration-300 ease-out overflow-hidden shrink-0 ${
+            isHeaderVisible ? 'h-14 md:h-[66px]' : 'h-0'
+          }`}
+        />
+      )}
+    </>
   );
 }

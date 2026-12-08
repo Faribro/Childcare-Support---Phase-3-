@@ -294,7 +294,7 @@ export class PostgresBeneficiaryStore implements IDurableBeneficiaryStore {
         timestamp: new Date().toISOString(),
         action: 'TASK_CREATED',
         actor: 'SYSTEM_ESCALATION',
-        details: taskInput.notes || 'Automated escalation from WhatsApp intake flow',
+        details: taskInput.notes || 'Automated escalation from WhatsApp flow',
       },
     ];
 

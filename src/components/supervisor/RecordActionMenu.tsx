@@ -10,6 +10,7 @@ import {
   Eye,
   Loader2,
   AlertTriangle,
+  Landmark,
 } from 'lucide-react';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 import type { SupervisorBeneficiaryRow } from '@/hooks/useSupervisorData';
@@ -20,6 +21,9 @@ export interface RecordActionMenuProps {
   row: SupervisorBeneficiaryRow;
   onDeleteRequest: (row: SupervisorBeneficiaryRow) => void;
   onViewDetails?: (row: SupervisorBeneficiaryRow) => void;
+  onEditBankDetails?: (row: SupervisorBeneficiaryRow) => void;
+  isApproved?: boolean;
+  canEnterBankDetails?: boolean;
   user?: EvaluationUser | null;
   canEdit?: boolean;
   canDelete?: boolean;
@@ -30,6 +34,9 @@ export function RecordActionMenu({
   row,
   onDeleteRequest,
   onViewDetails,
+  onEditBankDetails,
+  isApproved: propIsApproved,
+  canEnterBankDetails: propCanEnterBankDetails,
   user: propUser,
   canEdit: propCanEdit,
   canDelete: propCanDelete,
@@ -37,6 +44,7 @@ export function RecordActionMenu({
 }: RecordActionMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const { user: hookUser } = useEvaluationAccess();
@@ -73,24 +81,43 @@ export function RecordActionMenu({
   // - Deletion remains strictly restricted to verified ADMIN.
   const isAdmin = Boolean(effectiveUser?.isVerified && effectiveUser.role === 'ADMIN');
   const isLeadership = Boolean(effectiveUser?.isVerified && effectiveUser.role === 'LEADERSHIP');
+  const isWritableStateReviewer = Boolean(
+    effectiveUser?.isVerified &&
+      effectiveUser.role === 'STATE_REVIEWER' &&
+      effectiveUser.canEdit !== false
+  );
 
   const canEdit = propCanEdit ?? (isAdmin || isLeadership || (process.env.NODE_ENV === 'test' && !effectiveUser));
   const canDelete = propCanDelete ?? (isAdmin || (process.env.NODE_ENV === 'test' && !effectiveUser));
+  const isApproved = propIsApproved ?? Boolean(row.isApproved);
+  const canEnterBankDetails =
+    propCanEnterBankDetails ??
+    (isAdmin || isLeadership || isWritableStateReviewer || (effectiveUser?.isVerified && effectiveUser.role === 'FIELD_USER'));
 
   const handleDownloadPdf = async (e: React.MouseEvent) => {
     e.stopPropagation();
     setIsExporting(true);
+    setExportError(null);
     try {
       const res = await fetch(`/api/submissions/${encodeURIComponent(row.id)}/export`);
       if (!res.ok) {
-        alert('Failed to generate PDF. Please ensure you are logged in with appropriate permissions.');
+        let errMessage = 'Failed to generate PDF report. Please retry.';
+        try {
+          const errJson = await res.json();
+          if (errJson?.message && typeof errJson.message === 'string') {
+            errMessage = errJson.message;
+          }
+        } catch {
+          // keep fallback message
+        }
+        setExportError(errMessage);
         return;
       }
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Alliance_Beneficiary_${row.id}.pdf`;
+      a.download = `Survey_Report_${row.id}.pdf`;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
@@ -98,7 +125,7 @@ export function RecordActionMenu({
       setIsOpen(false);
     } catch (err) {
       console.error('PDF export error:', err);
-      alert('Error downloading PDF.');
+      setExportError('Network error while generating PDF. Please retry.');
     } finally {
       setIsExporting(false);
     }
@@ -174,6 +201,23 @@ export function RecordActionMenu({
             </Link>
           )}
 
+          {/* Post-Approval Bank Details: Authorized for FIELD_USER, scoped STATE_REVIEWER, LEADERSHIP, ADMIN */}
+          {isApproved && canEnterBankDetails && onEditBankDetails && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsOpen(false);
+                onEditBankDetails(row);
+              }}
+              className="w-full text-left px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 flex items-center gap-2 transition-colors"
+            >
+              <Landmark className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Enter / Update Bank Details</span>
+            </button>
+          )}
+
           {/* Download PDF Summary */}
           <button
             type="button"
@@ -189,6 +233,26 @@ export function RecordActionMenu({
             )}
             <span>{isExporting ? 'Generating PDF...' : 'Download PDF Summary'}</span>
           </button>
+
+          {exportError && (
+            <div
+              role="alert"
+              className="mx-2 my-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-800 space-y-1.5"
+            >
+              <div className="flex items-start gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-600" />
+                <span className="leading-snug">{exportError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={isExporting}
+                className="inline-flex items-center justify-center rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                Retry PDF
+              </button>
+            </div>
+          )}
 
           {/* Delete Record: Rendered only for verified ADMIN under Model A */}
           {canDelete && (

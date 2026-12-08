@@ -40,6 +40,8 @@ import {
   type CreateIdempotencyKey,
 } from './submissionTypes';
 import { logDiagnostic, generateCorrelationId } from './submissionDiagnostics';
+import { broadcastRealtimeUpdate } from '@/hooks/useSmartRealtimeRefresh';
+import { invalidatePortalCache } from '@/lib/portal/portalWarmCache';
 import type { SyncQueueItem } from '@/types/domain';
 import { completeSubmissionSchema } from '@/lib/validations/submissionSchema';
 import { validateServerSubmissionIntake } from '@/lib/server/intakeValidation';
@@ -288,6 +290,10 @@ async function handleCreate(
     const ack = result.data;
 
     await markSubmitted(item.id!, submissionUuid, ack);
+    if (typeof window !== 'undefined') {
+      invalidatePortalCache('all');
+      broadcastRealtimeUpdate('child_nutrition:record_synced');
+    }
 
     submissionEvents.emit('submission:success', {
       clientSubmissionId,
@@ -332,6 +338,10 @@ async function handleCreate(
       };
 
       await markSubmitted(item.id!, submissionUuid, ack);
+      if (typeof window !== 'undefined') {
+        invalidatePortalCache('all');
+        broadcastRealtimeUpdate('child_nutrition:record_synced');
+      }
 
       submissionEvents.emit('submission:success', {
         clientSubmissionId,
@@ -526,6 +536,10 @@ async function handleUpdate(
   if (result.ok) {
     const ack = result.data;
     await markSubmitted(item.id!, submissionUuid, ack);
+    if (typeof window !== 'undefined') {
+      invalidatePortalCache('all');
+      broadcastRealtimeUpdate('child_nutrition:record_synced');
+    }
 
     submissionEvents.emit('submission:success', {
       clientSubmissionId,

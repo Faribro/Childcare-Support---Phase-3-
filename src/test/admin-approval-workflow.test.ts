@@ -3,6 +3,8 @@ import { NextRequest } from 'next/server';
 import { GET as getRegistrationsRoute } from '@/app/api/admin/registrations/route';
 import { POST as approveRegistrationRoute } from '@/app/api/admin/registrations/[id]/approve/route';
 import { POST as rejectRegistrationRoute } from '@/app/api/admin/registrations/[id]/reject/route';
+import { POST as revokeRegistrationRoute } from '@/app/api/admin/registrations/[id]/revoke/route';
+import { DELETE as deleteRegistrationRoute } from '@/app/api/admin/registrations/[id]/route';
 import { POST as notifyRegistrationRoute } from '@/app/api/admin/registrations/[id]/notify/route';
 import { MemoryOnboardingStore, setOnboardingStoreForTesting } from '@/lib/server/onboardingStore';
 import { requestStateTeamOtp, verifyStateTeamOtp } from '@/lib/server/stateTeamAuthChallenge';
@@ -261,19 +263,65 @@ describe('Administrator Review & Approval Workflow (End-to-End)', () => {
     expect(updated!.approvedBy).toContain('System Administrator');
     expect(updated!.approvedAt).toBeDefined();
 
-    // 6. Check that approval notification email was sent to the coordinator
+    // 6. Check that unified Launch Welcome & Approval email was sent with State PIN, All-Time Password, and Field Worker Code
     const emails = MockEmailStore.getAll();
     const coordEmail = emails.find((e) => e.to === 'faridsayyed1010@gmail.com');
     expect(coordEmail).toBeDefined();
-    expect(coordEmail!.subject).toContain('Registration Approved');
+    expect(coordEmail!.subject).toBe('State Team registration approved for Maharashtra');
+    expect(coordEmail!.subject).toContain('approved');
     expect(coordEmail!.text).toContain('Farid Sayyed');
     expect(coordEmail!.text).toContain('Maharashtra');
+    expect(coordEmail!.text).toContain('147');
 
-    // 7. After approval, coordinator can issue a valid field-team invitation
+    const pwdMatch = coordEmail!.text.match(/CSC-[2-9A-Z]{4}-[2-9A-Z]{4}/);
+    expect(pwdMatch).not.toBeNull();
+    const { authenticateUser } = await import('@/lib/server/sessionService');
+    const loginRes = await authenticateUser('faridsayyed1010@gmail.com', pwdMatch![0], '127.0.0.1');
+    expect(loginRes.success).toBe(true);
+    if (loginRes.success) {
+      expect(loginRes.user.allowedStates).toEqual(['Maharashtra']);
+    }
+
+    const fieldInviteMatch = coordEmail!.text.match(/ALN-MH-[A-Z0-9]{4}-[A-Z0-9]{4}/);
+    expect(fieldInviteMatch).not.toBeNull();
+    const initialFieldInvCheck = await store.findAndValidateInvitation(fieldInviteMatch![0], 'Maharashtra');
+    expect(initialFieldInvCheck.valid).toBe(true);
+
+    // 7. After approval, coordinator can issue a fresh field-team invitation
     const { issueStateTeamInvitation } = await import('@/lib/server/stateTeamAuthChallenge');
     const issued = await issueStateTeamInvitation({ stateTeamId: regRes.registration.id, state: 'Maharashtra' });
     const invAfterApproval = await store.getActiveInvitationForCoordinator(regRes.registration.id);
     expect(invAfterApproval!.id).toBe(issued.invitationId);
+  });
+
+  it('10. Routes admin review alert to active Administration allowlist instead of self-applicant fsayyed@allianceindia.org when ADMIN_NOTIFICATION_EMAIL is unset', async () => {
+    const prevAdminEmail = process.env.ADMIN_NOTIFICATION_EMAIL;
+    delete process.env.ADMIN_NOTIFICATION_EMAIL;
+    try {
+      const regRes = await requestStateTeamOtp({
+        firstName: 'Farid',
+        lastName: 'Sayyed',
+        workEmail: 'fsayyed@allianceindia.org',
+        requestedState: 'Maharashtra',
+        organization: 'Alliance India MH',
+      });
+      expect(regRes.success).toBe(true);
+      const otpCode = MockEmailStore.getLastFor('fsayyed@allianceindia.org')?.otp!;
+      MockEmailStore.clear();
+
+      const verifyRes = await verifyStateTeamOtp({
+        workEmail: 'fsayyed@allianceindia.org',
+        code: otpCode,
+      });
+      expect(verifyRes.success).toBe(true);
+      expect(verifyRes.status).toBe('PENDING_APPROVAL');
+
+      const emails = MockEmailStore.getAll();
+      expect(emails.find((e) => e.to === 'faridsayyed1010@gmail.com')).toBeDefined();
+      expect(emails.find((e) => e.to === 'fsayyed@allianceindia.org')).toBeUndefined();
+    } finally {
+      process.env.ADMIN_NOTIFICATION_EMAIL = prevAdminEmail;
+    }
   });
 
   it('8. Rejects registration with reason and records in notes', async () => {
@@ -339,5 +387,124 @@ describe('Administrator Review & Approval Workflow (End-to-End)', () => {
     expect(emails[0].html).toContain('Review application');
     expect(emails[0].html).toContain(`id=${reg.id}`);
     expect(emails[0].text).toContain(`id=${reg.id}`);
+  });
+
+  it('11. Admin reinstate (with reinstate:true) and DELETE cascade unlock revoked accounts & allow fresh signup', async () => {
+    const reg = await store.createStateTeamRegistration({
+      firstName: 'Reset',
+      lastName: 'Coordinator',
+      workEmail: 'reset.coord@allianceindia.org',
+      requestedState: 'Maharashtra',
+      organization: 'Alliance India MH',
+      autoApprove: false,
+    });
+    await store.verifyStateTeamEmail('reset.coord@allianceindia.org');
+
+    // Approve then revoke
+    const approveRes = await approveRegistrationRoute(
+      new NextRequest(`http://localhost:3000/api/admin/registrations/${reg.id}/approve`, {
+        method: 'POST',
+        headers: {
+          cookie: `evaluation_session_token=${adminSessionToken}`,
+          origin: 'http://localhost:3000',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ assignedState: 'Maharashtra' }),
+      }),
+      { params: { id: reg.id } }
+    );
+    expect(approveRes.status).toBe(200);
+
+    const revokeRes = await revokeRegistrationRoute(
+      new NextRequest(`http://localhost:3000/api/admin/registrations/${reg.id}/revoke`, {
+        method: 'POST',
+        headers: {
+          cookie: `evaluation_session_token=${adminSessionToken}`,
+          origin: 'http://localhost:3000',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ reason: 'Testing reinstate & reset flow' }),
+      }),
+      { params: { id: reg.id } }
+    );
+    expect(revokeRes.status).toBe(200);
+
+    // Approve without explicit reinstate:true must fail closed (403)
+    const blockedApproveRes = await approveRegistrationRoute(
+      new NextRequest(`http://localhost:3000/api/admin/registrations/${reg.id}/approve`, {
+        method: 'POST',
+        headers: {
+          cookie: `evaluation_session_token=${adminSessionToken}`,
+          origin: 'http://localhost:3000',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ assignedState: 'Maharashtra' }),
+      }),
+      { params: { id: reg.id } }
+    );
+    expect(blockedApproveRes.status).toBe(403);
+
+    // Explicit reinstate:true succeeds and issues fresh welcome email + password + field invite
+    MockEmailStore.clear();
+    const reinstateRes = await approveRegistrationRoute(
+      new NextRequest(`http://localhost:3000/api/admin/registrations/${reg.id}/approve`, {
+        method: 'POST',
+        headers: {
+          cookie: `evaluation_session_token=${adminSessionToken}`,
+          origin: 'http://localhost:3000',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ assignedState: 'Maharashtra', reinstate: true }),
+      }),
+      { params: { id: reg.id } }
+    );
+    expect(reinstateRes.status).toBe(200);
+    const reinstated = await store.getStateTeamRegistrationById(reg.id);
+    expect(reinstated?.status).toBe('APPROVED');
+    expect((reinstated?.authVersion || 0) >= 2).toBe(true);
+
+    const welcomeMail = MockEmailStore.getLastFor('reset.coord@allianceindia.org');
+    expect(welcomeMail).toBeDefined();
+    expect(welcomeMail!.subject).toBe('State Team registration approved for Maharashtra');
+    expect(welcomeMail!.subject).toContain('approved');
+    expect(welcomeMail!.html).toContain('147');
+    expect(welcomeMail!.html).toContain('CSC-');
+    expect(welcomeMail!.html).toContain('ALN-MH-');
+
+    // Non-admin cannot delete registration
+    const unauthDelRes = await deleteRegistrationRoute(
+      new NextRequest(`http://localhost:3000/api/admin/registrations/${reg.id}`, {
+        method: 'DELETE',
+        headers: {
+          'x-test-unauthenticated': 'true',
+          origin: 'http://localhost:3000',
+        },
+      }),
+      { params: { id: reg.id } }
+    );
+    expect(unauthDelRes.status).toBe(403);
+
+    // Admin DELETE clears record so fresh signup works
+    const delRes = await deleteRegistrationRoute(
+      new NextRequest(`http://localhost:3000/api/admin/registrations/${reg.id}`, {
+        method: 'DELETE',
+        headers: {
+          cookie: `evaluation_session_token=${adminSessionToken}`,
+          origin: 'http://localhost:3000',
+        },
+      }),
+      { params: { id: reg.id } }
+    );
+    expect(delRes.status).toBe(200);
+    expect(await store.getStateTeamRegistrationByEmail('reset.coord@allianceindia.org')).toBeNull();
+
+    const reSignup = await requestStateTeamOtp({
+      firstName: 'Reset',
+      lastName: 'Coordinator',
+      workEmail: 'reset.coord@allianceindia.org',
+      requestedState: 'Maharashtra',
+      organization: 'Alliance India Fresh',
+    });
+    expect(reSignup.success).toBe(true);
   });
 });

@@ -18,6 +18,7 @@ import {
   DocsPortalOverlay,
   BankPortalOverlay,
 } from '@/components/portal/PortalVisualEffects';
+import { useBankPlanetTransitionAlert } from '@/hooks/useBankPlanetTransitionAlert';
 
 export interface NeedsAttentionPanelProps {
   localDraftsCount?: number;
@@ -48,6 +49,12 @@ export function NeedsAttentionPanel({
   const pendingsTotal = submittedMissingDocsCount;
   // Total distinct actionable items across all three categories
   const totalActionable = localDraftsCount + submittedMissingDocsCount + approvedBankPendingCount;
+
+  const bankPlanet = useBankPlanetTransitionAlert({
+    count: approvedBankPendingCount,
+    scopeKey: `desktop:${serverScopeLabel || 'default'}`,
+    idleHaloClass: 'opacity-60',
+  });
 
   const badgeText =
     totalActionable === 0
@@ -412,9 +419,7 @@ export function NeedsAttentionPanel({
         <div className="kobo-float-o relative flex flex-col items-center shrink-0 mt-3">
           <div
             aria-hidden="true"
-            className={`pointer-events-none absolute -inset-3 rounded-full blur-xl ${
-              approvedBankPendingCount >= 1 ? 'kobo-halo-active' : 'opacity-60'
-            }`}
+            className={`pointer-events-none absolute -inset-3 rounded-full blur-xl ${bankPlanet.haloClassName}`}
             style={{
               background:
                 'radial-gradient(circle, rgba(52,211,153,0.55) 0%, rgba(16,185,129,0) 72%)',
@@ -425,10 +430,14 @@ export function NeedsAttentionPanel({
             href="/assessment/sync?tab=bank"
             prefetch={true}
             {...portalHandlers('bank')}
+            data-testid="bank-details-planet"
+            data-bank-planet-state={bankPlanet.visualState}
+            data-bank-blink-cycle={String(bankPlanet.blinkCycle)}
+            data-bank-pending-count={String(approvedBankPendingCount)}
             aria-label={`Bank Details: ${approvedBankPendingCount} - View bank details`}
             className={`group relative block h-[212px] w-[212px] min-w-[212px] min-h-[212px] shrink-0 cursor-pointer rounded-full transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
-              activePortal === 'bank' ? 'scale-[0.97]' : ''
-            }`}
+              bankPlanet.planetBlinkClassName
+            } ${activePortal === 'bank' ? 'scale-[0.97]' : ''}`}
             style={{ width: '212px', height: '212px', minWidth: '212px', minHeight: '212px', borderRadius: '50%' }}
           >
             {/* Luminous emerald sphere */}

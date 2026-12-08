@@ -185,9 +185,238 @@ function normalizeDocTypeCanonical(docType: string): string {
   return String(docType).trim();
 }
 
+const HAS_DOC_FLAG_MAP: Record<string, string> = {
+  passbookPhoto: 'hasPassbook',
+  aadhaarCardPhoto: 'hasAadhaar',
+  childPhoto: 'hasChildPhoto',
+  feeReceiptPhoto: 'hasFeeReceipt',
+  marksheetPhoto: 'hasMarksheet',
+  caregiverSignature: 'hasSignature',
+};
+
+const EXTRA_SLOT_SHEET_KEYS: Record<string, string[]> = {
+  passbookPhoto: ['25\nPassbook Front Page Link', '25\\nPassbook Front Page Link', 'Passbook Front Page Link'],
+  aadhaarCardPhoto: ['26\nAadhaar Card Link', '26\\nAadhaar Card Link', 'Aadhaar Card Link'],
+  childPhoto: ['27\nPassport Size Photo Link', '27\\nPassport Size Photo Link', 'Passport Size Photo Link'],
+  feeReceiptPhoto: ['64\nSchool Fee Receipt Link', '64\\nSchool Fee Receipt Link', 'School Fee Receipt Link'],
+  marksheetPhoto: ['65\nMarksheet Photo Link', '65\\nMarksheet Photo Link', 'Marksheet Photo Link'],
+  caregiverSignature: [
+    'signatureUrl',
+    'signature_url',
+    'consentSignatureUrl',
+    'signatureLink',
+    'signaturePhotoUrl',
+    '6\nSignature /\nThumb Impression',
+    '6\\nSignature /\\nThumb Impression',
+    '6\nSignature / Thumb Impression',
+    '6\\nSignature / Thumb Impression',
+    '72\nSignature Link',
+    '72\\nSignature Link',
+    'Signature Link',
+  ],
+};
+
+const NESTED_SECTION_MERGE_KEYS = [
+  'demographics',
+  'caregiverConsent',
+  'consent',
+  'bankingAndKyc',
+  'bankDetails',
+  'householdFinancial',
+  'health',
+  'nutrition',
+  'educationStatus',
+  'educationExpenses',
+  'educationSupportRequired',
+  'finalReview',
+] as const;
+
+const FLAT_SCALAR_TO_NESTED: Record<string, Array<[string, string]>> = {
+  childName: [['demographics', 'childName']],
+  dob: [['demographics', 'dob']],
+  gender: [['demographics', 'gender']],
+  orphanStatus: [['demographics', 'orphanStatus']],
+  caregiverName: [['demographics', 'caregiverName'], ['caregiverConsent', 'caregiverName']],
+  caregiverRelationship: [['demographics', 'caregiverRelationship'], ['caregiverConsent', 'caregiverRelationship']],
+  contactNumber: [['demographics', 'contactNumber'], ['caregiverConsent', 'contactNumber']],
+  fullAddress: [['demographics', 'fullAddress']],
+  state: [['demographics', 'state']],
+  district: [['demographics', 'district']],
+  childAadhaarNumber: [['demographics', 'childAadhaarNumber']],
+  srName: [['demographics', 'srName']],
+  ssrName: [['demographics', 'ssrName']],
+  guardianStatus: [['demographics', 'guardianStatus']],
+  bankAccountHolderName: [['bankingAndKyc', 'bankAccountHolderName']],
+  bankAccountNumber: [['bankingAndKyc', 'bankAccountNumber']],
+  bankIfscCode: [['bankingAndKyc', 'bankIfscCode']],
+  bankLinkedMobileNumber: [['bankingAndKyc', 'bankLinkedMobileNumber']],
+  totalFamilyMembers: [['householdFinancial', 'totalFamilyMembers']],
+  numberOfChildrenUnder18: [['householdFinancial', 'numberOfChildrenUnder18']],
+  monthlyIncomeRs: [['householdFinancial', 'monthlyIncomeRs']],
+  mainSourceOfIncome: [['householdFinancial', 'mainSourceOfIncome']],
+  weightKg: [['health', 'weightKg']],
+  heightCm: [['health', 'heightCm']],
+  bmi: [['health', 'bmi']],
+  bmiCategory: [['health', 'bmiCategory']],
+  haemoglobinGdl: [['health', 'haemoglobinGdl']],
+  hbCategory: [['health', 'hbCategory']],
+  otherHealthConditions: [['health', 'otherHealthConditions']],
+  otherHealthConditionSpecify: [['health', 'otherHealthConditionSpecify']],
+  artStatus: [['health', 'artStatus']],
+  artRegistrationDate: [['health', 'artRegistrationDate']],
+  artInitiationDate: [['health', 'artInitiationDate']],
+  artIdNumber: [['health', 'artIdNumber']],
+  artMedicineType: [['health', 'artMedicineType']],
+  currentlyOnArt: [['health', 'currentlyOnArt']],
+  cd4Count: [['health', 'cd4Count']],
+  vlStatus: [['health', 'vlStatus']],
+  vlDate: [['health', 'vlDate']],
+  viralLoad: [['health', 'viralLoad']],
+  vlCategory: [['health', 'vlCategory']],
+  hasDisability: [['health', 'hasDisability']],
+  disabilityType: [['health', 'disabilityType']],
+  disabilityCertificateStatus: [['health', 'disabilityCertificateStatus']],
+  nutritionStatus: [['health', 'nutritionStatus']],
+  appetite: [['nutrition', 'appetite']],
+  mealsPerDay: [['nutrition', 'mealsPerDay']],
+  malnutritionSymptoms: [['nutrition', 'malnutritionSymptoms']],
+  educationStatusSpecify: [['educationStatus', 'educationStatusSpecify']],
+  schoolName: [['educationStatus', 'schoolName']],
+  schoolSessionStartDate: [['educationStatus', 'schoolSessionStartDate']],
+  schoolType: [['educationStatus', 'schoolType']],
+  currentClass: [['educationStatus', 'currentClass']],
+  currentClassSpecify: [['educationStatus', 'currentClassSpecify']],
+  attendance: [['educationStatus', 'attendance']],
+  receivingEducationSchemeBenefit: [['educationStatus', 'receivingEducationSchemeBenefit']],
+  schoolFees: [['educationExpenses', 'schoolFees']],
+  tuitionFees: [['educationExpenses', 'tuitionFees']],
+  books: [['educationExpenses', 'books']],
+  stationery: [['educationExpenses', 'stationery']],
+  uniform: [['educationExpenses', 'uniform']],
+  transport: [['educationExpenses', 'transport']],
+  otherExpenses: [['educationExpenses', 'otherExpenses']],
+  totalAnnualCost: [['educationExpenses', 'totalAnnualCost']],
+  remarks: [['educationExpenses', 'remarks']],
+  requiredSchoolFees: [['educationSupportRequired', 'requiredSchoolFees']],
+  requiredTuitionFees: [['educationSupportRequired', 'requiredTuitionFees']],
+  requiredBooks: [['educationSupportRequired', 'requiredBooks']],
+  requiredStationery: [['educationSupportRequired', 'requiredStationery']],
+  requiredUniform: [['educationSupportRequired', 'requiredUniform']],
+  requiredTransport: [['educationSupportRequired', 'requiredTransport']],
+  requiredOtherSupport: [['educationSupportRequired', 'requiredOtherSupport']],
+  totalRequiredSupport: [['educationSupportRequired', 'totalRequiredSupport']],
+  approvedAllianceIndia: [['finalReview', 'approvedAllianceIndia']],
+  organizationName: [['finalReview', 'organizationName']],
+  formSubmittedBy: [['finalReview', 'formSubmittedBy']],
+  organizationEmail: [['finalReview', 'organizationEmail']],
+  allInfoCorrect: [['finalReview', 'allInfoCorrect']],
+};
+
 function getSlotDescriptorForDocType(docType: string): AttachmentSlotDescriptor | undefined {
   const canonical = normalizeDocTypeCanonical(docType);
   return ATTACHMENT_SLOT_DESCRIPTORS.find((d) => d.docType === canonical);
+}
+
+function getAllKeysForSlot(slot: AttachmentSlotDescriptor): string[] {
+  return [...slot.topKeys, ...(EXTRA_SLOT_SHEET_KEYS[slot.docType] || [])];
+}
+
+function findExistingSlotRef(record: Record<string, any> | undefined, slot: AttachmentSlotDescriptor): string | undefined {
+  if (!record || typeof record !== 'object') return undefined;
+  const candidateScopes: Array<Record<string, any>> = [
+    record,
+    record.payload,
+    record.raw_payload,
+  ].filter((x): x is Record<string, any> => Boolean(x && typeof x === 'object'));
+
+  for (const scope of candidateScopes) {
+    for (const k of getAllKeysForSlot(slot)) {
+      if (typeof scope[k] === 'string' && scope[k].trim()) {
+        return scope[k].trim();
+      }
+    }
+    for (const nc of slot.nestedContainers) {
+      const nested = scope[nc.containerKey];
+      if (nested && typeof nested === 'object') {
+        for (const k of nc.keys) {
+          if (typeof nested[k] === 'string' && nested[k].trim()) {
+            return nested[k].trim();
+          }
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function clearSlotKeysInObject(target: Record<string, any> | undefined, slot: AttachmentSlotDescriptor): void {
+  if (!target || typeof target !== 'object') return;
+  for (const k of getAllKeysForSlot(slot)) {
+    delete target[k];
+  }
+  for (const nc of slot.nestedContainers) {
+    const nested = target[nc.containerKey];
+    if (nested && typeof nested === 'object') {
+      for (const k of nc.keys) {
+        delete nested[k];
+      }
+    }
+  }
+  if (target.raw_payload && typeof target.raw_payload === 'object') {
+    clearSlotKeysInObject(target.raw_payload, slot);
+  }
+  const hasFlag = HAS_DOC_FLAG_MAP[slot.docType];
+  if (hasFlag) {
+    target[hasFlag] = false;
+  }
+}
+
+function syncSlotValueAcrossRecord(
+  payload: Record<string, any>,
+  updates: Record<string, any>,
+  slot: AttachmentSlotDescriptor,
+  storedValue: string
+): void {
+  updates[slot.primaryFieldKey] = storedValue;
+  payload[slot.primaryFieldKey] = storedValue;
+  for (const nc of slot.nestedContainers) {
+    if (nc.containerKey === 'bankingAndKyc' || nc.containerKey === 'educationExpenses' || nc.containerKey === 'caregiverConsent') {
+      if (!payload[nc.containerKey] || typeof payload[nc.containerKey] !== 'object') {
+        payload[nc.containerKey] = {};
+      }
+    }
+    if (payload[nc.containerKey] && typeof payload[nc.containerKey] === 'object') {
+      payload[nc.containerKey][slot.primaryFieldKey] = storedValue;
+    }
+  }
+  if (payload.raw_payload && typeof payload.raw_payload === 'object') {
+    payload.raw_payload[slot.primaryFieldKey] = storedValue;
+  }
+  const hasFlag = HAS_DOC_FLAG_MAP[slot.docType];
+  if (hasFlag) {
+    updates[hasFlag] = true;
+    payload[hasFlag] = true;
+  }
+}
+
+function collectPatchValuesForSlot(patch: Record<string, any>, slot: AttachmentSlotDescriptor): unknown[] {
+  const vals: unknown[] = [];
+  for (const k of getAllKeysForSlot(slot)) {
+    if (Object.prototype.hasOwnProperty.call(patch, k)) {
+      vals.push(patch[k]);
+    }
+  }
+  for (const nc of slot.nestedContainers) {
+    const nested = patch[nc.containerKey];
+    if (nested && typeof nested === 'object') {
+      for (const k of nc.keys) {
+        if (Object.prototype.hasOwnProperty.call(nested, k)) {
+          vals.push(nested[k]);
+        }
+      }
+    }
+  }
+  return vals;
 }
 
 function clonePayloadValue(val: any): any {
@@ -327,6 +556,7 @@ export class FirestoreSubmissionAdapter {
   private readonly mockSubmissions = new Map<string, any>();
   private readonly mockRetryQueue = new Map<string, SheetsMirrorRetryRecord>();
   private readonly mockIdempotency = new Map<string, CanonicalSubmissionResult>();
+  private readonly mockAuditEvents: Array<Record<string, any>> = [];
 
   constructor(options: FirestoreAdapterOptions = {}) {
     this.projectId = options.projectId || process.env.GOOGLE_CLOUD_PROJECT || 'cs-p3-production';
@@ -921,10 +1151,10 @@ export class FirestoreSubmissionAdapter {
         if (res && (res.status === 'success' || res.statusCode === 200)) {
           succeeded++;
           if (db) {
-            await db.collection('sheets_mirror_retry_queue').doc(job.id).update({
+            await db.collection('sheets_mirror_retry_queue').doc(job.id).set({
               status: 'SYNCED',
               updatedAt: new Date().toISOString(),
-            });
+            }, { merge: true });
           } else {
             job.status = 'SYNCED';
             job.updatedAt = new Date().toISOString();
@@ -952,7 +1182,7 @@ export class FirestoreSubmissionAdapter {
         };
 
         if (db) {
-          await db.collection('sheets_mirror_retry_queue').doc(job.id).update(updates);
+          await db.collection('sheets_mirror_retry_queue').doc(job.id).set(updates, { merge: true });
         } else {
           Object.assign(job, updates);
         }
@@ -1057,7 +1287,9 @@ export class FirestoreSubmissionAdapter {
   }
 
   /**
-   * UPDATE: Updates submission in Firestore and mirrors patch to Sheets.
+   * UPDATE: Updates submission in Firestore (deep-merging section containers,
+   * handling GCS document uploads/replacements/removals while preserving prior
+   * objects in assetHistory) and mirrors patch to Google Sheets.
    */
   public async updateSubmission(
     input: CanonicalUpdateInput,
@@ -1093,24 +1325,234 @@ export class FirestoreSubmissionAdapter {
       }
     }
 
-    const nextVersion = (existing.version || 1) + 1;
-    const updatedPayload = { ...(existing.payload || existing), ...patch };
+    const currentVersion = Number(existing.version || existing.revisionNumber || 1);
+    if (
+      input.expectedVersion !== undefined &&
+      Number.isFinite(Number(input.expectedVersion)) &&
+      Number(input.expectedVersion) !== currentVersion
+    ) {
+      return {
+        status: 'conflict',
+        statusCode: 409,
+        code: 'OCC_CONFLICT',
+        message: `OCC conflict during update: expected version ${input.expectedVersion} but current version is ${currentVersion}.`,
+        currentVersion,
+        expectedVersion: Number(input.expectedVersion),
+        requestId: input.requestId,
+      };
+    }
+
+    const nextVersion = currentVersion + 1;
+    const patchObj = (patch && typeof patch === 'object' ? clonePayloadValue(patch) : {}) as Record<string, any>;
+    const updatedPayload = clonePayloadValue(existing.payload || existing) as Record<string, any>;
+
+    // Apply flat patch fields without clobbering nested objects
+    for (const [k, v] of Object.entries(patchObj)) {
+      if (v === undefined) continue;
+      if ((NESTED_SECTION_MERGE_KEYS as readonly string[]).includes(k) && v && typeof v === 'object' && !Array.isArray(v)) {
+        updatedPayload[k] = {
+          ...(updatedPayload[k] && typeof updatedPayload[k] === 'object' ? updatedPayload[k] : {}),
+          ...v,
+        };
+      } else if (k === 'educationStatus' && typeof v === 'string') {
+        const prevEd = updatedPayload.educationStatus && typeof updatedPayload.educationStatus === 'object' ? updatedPayload.educationStatus : {};
+        updatedPayload.educationStatus = { ...prevEd, educationStatus: v };
+      } else {
+        updatedPayload[k] = v;
+      }
+    }
+
+    // Mirror flat edited scalars into nested section objects so normalizers stay consistent
+    for (const [flatKey, targets] of Object.entries(FLAT_SCALAR_TO_NESTED)) {
+      if (patchObj[flatKey] !== undefined) {
+        for (const [containerKey, nestedKey] of targets) {
+          if (!updatedPayload[containerKey] || typeof updatedPayload[containerKey] !== 'object') {
+            updatedPayload[containerKey] = {};
+          }
+          updatedPayload[containerKey][nestedKey] = patchObj[flatKey];
+        }
+      }
+    }
+
+    const canonicalSubId = existing.id || existing.clientSubmissionId || submissionId;
+    const resolvedUniqueId = existing.uniqueId || existing['1\nUnique Identifier'] || submissionId;
+    const existingAttachments: any[] = Array.isArray(existing.attachments) ? clonePayloadValue(existing.attachments) : [];
+    const nextAssetHistory: any[] = Array.isArray(existing.assetHistory) ? clonePayloadValue(existing.assetHistory) : [];
+    const clearedDocTypes = new Set<string>();
+    const replacedDocTypes = new Set<string>();
+    const docAuditEvents: Array<{ eventType: 'DOCUMENT_REPLACED' | 'DOCUMENT_REMOVED'; docType: string }> = [];
+    const directMockSlotPromotions: Array<{ slot: AttachmentSlotDescriptor; value: string }> = [];
     const updates: Record<string, any> = {
       version: nextVersion,
       revisionNumber: nextVersion,
-      payload: updatedPayload,
       updatedAt: now,
     };
 
-    if (patch.status) updates.status = patch.status;
-    if (patch.childName || (patch as any).demographics?.childName) {
-      updates.childName = patch.childName || (patch as any).demographics?.childName;
+    for (const slot of ATTACHMENT_SLOT_DESCRIPTORS) {
+      const candidateVals = collectPatchValuesForSlot(patchObj, slot);
+      if (candidateVals.length === 0) continue;
+
+      const binaryCandidate = candidateVals.find((val) => Boolean(decodeBinaryAttachmentInput(val, slot.docType)));
+      const hasExplicitClear = candidateVals.some((val) => val === '' || val === null);
+
+      const prevAtt = existingAttachments.find(
+        (att: any) => normalizeDocTypeCanonical(att?.docType || att?.canonicalDocType || att?.type || '') === slot.docType
+      );
+      const prevExistingRef = findExistingSlotRef(existing, slot) || prevAtt?.gcsUri || prevAtt?.url;
+
+      if (binaryCandidate !== undefined) {
+        replacedDocTypes.add(slot.docType);
+        if (prevAtt || prevExistingRef) {
+          nextAssetHistory.push({
+            docType: slot.docType,
+            status: 'SUPERSEDED',
+            previousRevision: currentVersion,
+            newRevision: nextVersion,
+            replacedAt: now,
+            actorId: input.actorId || 'system',
+            actorRole: input.actorRole || 'SYSTEM',
+            requestId: input.requestId,
+            previousAssetPreserved: true,
+            ...(prevAtt?.sha256 ? { previousSha256: prevAtt.sha256 } : {}),
+            ...(prevAtt?.newFileId ? { previousFileId: prevAtt.newFileId } : {}),
+          });
+        }
+        docAuditEvents.push({ eventType: 'DOCUMENT_REPLACED', docType: slot.docType });
+        if (typeof binaryCandidate === 'string') {
+          directMockSlotPromotions.push({ slot, value: binaryCandidate });
+        }
+      } else if (hasExplicitClear) {
+        clearedDocTypes.add(slot.docType);
+        if (prevAtt || prevExistingRef) {
+          nextAssetHistory.push({
+            docType: slot.docType,
+            status: 'REMOVED',
+            previousRevision: currentVersion,
+            newRevision: nextVersion,
+            removedAt: now,
+            actorId: input.actorId || 'system',
+            actorRole: input.actorRole || 'SYSTEM',
+            requestId: input.requestId,
+            previousAssetPreserved: true,
+            ...(prevAtt?.sha256 ? { previousSha256: prevAtt.sha256 } : {}),
+            ...(prevAtt?.newFileId ? { previousFileId: prevAtt.newFileId } : {}),
+          });
+        }
+        clearSlotKeysInObject(updatedPayload, slot);
+        for (const k of getAllKeysForSlot(slot)) {
+          updates[k] = '';
+        }
+        const hasFlag = HAS_DOC_FLAG_MAP[slot.docType];
+        if (hasFlag) {
+          updates[hasFlag] = false;
+        }
+        docAuditEvents.push({ eventType: 'DOCUMENT_REMOVED', docType: slot.docType });
+      }
     }
-    if (patch.state || (patch as any).demographics?.state) {
-      updates.state = patch.state || (patch as any).demographics?.state;
+
+    // Prepare attachment list without cleared or about-to-be-replaced entries before GCS upload
+    const retainedAttachments = existingAttachments.filter((att: any) => {
+      const canonical = normalizeDocTypeCanonical(att?.docType || att?.canonicalDocType || att?.type || '');
+      return !clearedDocTypes.has(canonical) && !replacedDocTypes.has(canonical);
+    });
+    updatedPayload.attachments = retainedAttachments;
+
+    const gcsService = this.getActiveGcsService();
+    const gcsPrep = await this.persistSubmissionAttachmentsToGcs(
+      canonicalSubId,
+      updatedPayload,
+      now,
+      gcsService
+    );
+    if (!gcsPrep.ok) {
+      return {
+        status: 'error',
+        statusCode: gcsPrep.statusCode,
+        code: gcsPrep.code,
+        message: gcsPrep.message,
+        requestId: input.requestId,
+      };
     }
-    if (patch.district || (patch as any).demographics?.district) {
-      updates.district = patch.district || (patch as any).demographics?.district;
+
+    updates.attachments = gcsPrep.attachments;
+    updates.assetHistory = nextAssetHistory;
+    updatedPayload.attachments = gcsPrep.attachments;
+    updatedPayload.assetHistory = nextAssetHistory;
+    updatedPayload.version = nextVersion;
+    updatedPayload.revisionNumber = nextVersion;
+    updatedPayload.updatedAt = now;
+
+    // Promote newly uploaded GCS URIs onto top-level & nested containers
+    for (const [k, v] of Object.entries(gcsPrep.promotedTopFields)) {
+      const slot = ATTACHMENT_SLOT_DESCRIPTORS.find((d) => d.primaryFieldKey === k);
+      if (slot) {
+        syncSlotValueAcrossRecord(updatedPayload, updates, slot, v);
+      } else {
+        updates[k] = v;
+      }
+    }
+
+    // When GCS is inactive (unit tests/mock env), still promote binary replacement cleanly
+    if (!gcsService) {
+      for (const { slot, value } of directMockSlotPromotions) {
+        syncSlotValueAcrossRecord(updatedPayload, updates, slot, value);
+      }
+    }
+
+    // Recompute authoritative boolean presence flags
+    for (const slot of ATTACHMENT_SLOT_DESCRIPTORS) {
+      const hasFlag = HAS_DOC_FLAG_MAP[slot.docType];
+      if (!hasFlag) continue;
+      if (clearedDocTypes.has(slot.docType)) {
+        updates[hasFlag] = false;
+        updatedPayload[hasFlag] = false;
+        continue;
+      }
+      const inAttachments = gcsPrep.attachments.some(
+        (att: any) => normalizeDocTypeCanonical(att?.docType || att?.canonicalDocType || att?.type || '') === slot.docType
+      );
+      const present = Boolean(
+        inAttachments ||
+        gcsPrep.promotedTopFields[slot.primaryFieldKey] ||
+        findExistingSlotRef(updatedPayload, slot) ||
+        findExistingSlotRef(updates, slot)
+      );
+      updates[hasFlag] = present;
+      updatedPayload[hasFlag] = present;
+    }
+
+    updates.payload = updatedPayload;
+
+    if (patchObj.status) updates.status = patchObj.status;
+    if (patchObj.editReason !== undefined) updates.editReason = patchObj.editReason;
+    if (patchObj.childName || patchObj.demographics?.childName) {
+      updates.childName = patchObj.childName || patchObj.demographics?.childName;
+    }
+    if (patchObj.state || patchObj.demographics?.state) {
+      const rawSt = patchObj.state || patchObj.demographics?.state;
+      updates.state = canonicalizeStateName(rawSt) || rawSt;
+    }
+    if (patchObj.district || patchObj.demographics?.district) {
+      updates.district = patchObj.district || patchObj.demographics?.district;
+    }
+    if (patchObj.artStatus || patchObj.health?.artStatus) {
+      updates.artStatus = patchObj.artStatus || patchObj.health?.artStatus;
+    }
+    if (patchObj.vlStatus || patchObj.health?.vlStatus) {
+      updates.vlStatus = patchObj.vlStatus || patchObj.health?.vlStatus;
+    }
+    if (patchObj.attendance || patchObj.educationStatus?.attendance) {
+      updates.attendanceStatus = patchObj.attendance || patchObj.educationStatus?.attendance;
+    }
+    if (patchObj.formSubmittedBy || patchObj.finalReview?.formSubmittedBy) {
+      updates.submittedBy = patchObj.formSubmittedBy || patchObj.finalReview?.formSubmittedBy;
+    }
+    if (patchObj.approvedAllianceIndia !== undefined || patchObj.finalReview?.approvedAllianceIndia !== undefined) {
+      const rawApp = patchObj.approvedAllianceIndia ?? patchObj.finalReview?.approvedAllianceIndia;
+      updates.approvedAllianceIndia = rawApp;
+      const approvedBool = String(rawApp).toUpperCase() === 'APPROVED';
+      updates.approvalStatus = approvedBool ? 'APPROVED' : rawApp;
+      updates.isApproved = approvedBool;
     }
 
     const integrity = stampSubmissionRowIntegrity(existing, updates);
@@ -1121,7 +1563,21 @@ export class FirestoreSubmissionAdapter {
       Object.assign(existing, integrity.stampedUpdates);
     }
 
-    const resolvedUniqueId = existing.uniqueId || existing['1\nUnique Identifier'] || submissionId;
+    for (const ev of docAuditEvents) {
+      await this.recordAuditEvent({
+        eventType: ev.eventType,
+        submissionId: canonicalSubId,
+        uniqueId: resolvedUniqueId,
+        docType: ev.docType,
+        previousRevision: currentVersion,
+        newRevision: nextVersion,
+        actorId: input.actorId || 'system',
+        actorRole: input.actorRole || 'SYSTEM',
+        timestamp: now,
+        requestId: input.requestId,
+        previousAssetPreserved: true,
+      });
+    }
 
     // Mirror update to Google Sheets
     if (this.gatewayClient) {
@@ -1149,6 +1605,7 @@ export class FirestoreSubmissionAdapter {
       revisionNumber: nextVersion,
       rowVersion: integrity.rowVersion,
       rowHash: integrity.rowHash,
+      updatedAt: now,
       submissionStatus: updates.status || existing.status,
       requestId: input.requestId,
     };
@@ -1674,6 +2131,21 @@ export class FirestoreSubmissionAdapter {
     }
 
     const resolvedUniqueId = existing.uniqueId || existing['1\nUnique Identifier'] || submissionId;
+    const currentRevision = Number(existing.version || existing.revisionNumber || 1);
+    const expectedRev =
+      input.expectedRevision !== undefined ? input.expectedRevision : input.expectedVersion;
+    if (expectedRev !== undefined && currentRevision !== expectedRev) {
+      return {
+        status: 'conflict',
+        statusCode: 409,
+        code: 'OCC_CONFLICT',
+        message: `OCC conflict during asset replacement: expected revision ${expectedRev} but current revision is ${currentRevision}.`,
+        currentVersion: currentRevision,
+        expectedVersion: expectedRev,
+        requestId: input.requestId,
+      };
+    }
+
     const normDocType = String(docType || '').toLowerCase();
     const fieldMap: Record<string, string> = {
       passbookphoto: 'passbookPhotoUrl',
@@ -1796,9 +2268,31 @@ export class FirestoreSubmissionAdapter {
     }
 
     const existingAttachments = Array.isArray(existing.attachments) ? existing.attachments : [];
+    const supersededAttachments = existingAttachments.filter(
+      (att: any) => normalizeDocTypeCanonical(att?.docType || att?.canonicalDocType || att?.type || '') === canonicalDocType
+    );
+    const existingAssetHistory = Array.isArray(existing.assetHistory) ? existing.assetHistory : [];
+    const prevLatestAtt = supersededAttachments[supersededAttachments.length - 1];
+
+    const assetHistoryEntry = {
+      docType: canonicalDocType,
+      status: 'SUPERSEDED',
+      previousRevision: currentRevision,
+      newRevision,
+      replacedAt: now,
+      actorId: input.actorId || 'system',
+      actorRole: input.actorRole || 'SYSTEM',
+      requestId: input.requestId,
+      previousAssetPreserved: true,
+      ...(prevLatestAtt?.sha256 ? { previousSha256: prevLatestAtt.sha256 } : {}),
+      ...(prevLatestAtt?.newFileId ? { previousFileId: prevLatestAtt.newFileId } : {}),
+      ...(newFileId ? { newFileId } : {}),
+    };
+    const nextAssetHistory = [...existingAssetHistory, assetHistoryEntry];
+
     const attachments = gcsUri
       ? existingAttachments.filter(
-          (att: any) => normalizeDocTypeCanonical(att?.docType || att?.type || '') !== canonicalDocType
+          (att: any) => normalizeDocTypeCanonical(att?.docType || att?.canonicalDocType || att?.type || '') !== canonicalDocType
         )
       : [...existingAttachments];
 
@@ -1814,6 +2308,7 @@ export class FirestoreSubmissionAdapter {
     } else {
       attachments.push({
         docType,
+        canonicalDocType,
         fileDataPreview: typeof fileData === 'string' ? fileData.substring(0, 64) : '',
         newFileId,
         cellFormula,
@@ -1825,15 +2320,26 @@ export class FirestoreSubmissionAdapter {
       version: newRevision,
       revisionNumber: newRevision,
       attachments,
+      assetHistory: nextAssetHistory,
       updatedAt: now,
     };
 
     if (fieldKey) {
       const storedVal = gcsUri || cellFormula || fileData;
       updatePayload[fieldKey] = storedVal;
+      const hasFlag = HAS_DOC_FLAG_MAP[canonicalDocType];
+      if (hasFlag) {
+        updatePayload[hasFlag] = true;
+      }
       const clonedPayload = existing.payload ? clonePayloadValue(existing.payload) : undefined;
       if (clonedPayload && typeof clonedPayload === 'object') {
         clonedPayload[fieldKey] = storedVal;
+        clonedPayload.version = newRevision;
+        clonedPayload.revisionNumber = newRevision;
+        clonedPayload.updatedAt = now;
+        if (hasFlag) {
+          clonedPayload[hasFlag] = true;
+        }
         const descriptor = getSlotDescriptorForDocType(canonicalDocType);
         if (descriptor) {
           for (const container of descriptor.nestedContainers) {
@@ -1851,6 +2357,7 @@ export class FirestoreSubmissionAdapter {
           }
         }
         clonedPayload.attachments = attachments;
+        clonedPayload.assetHistory = nextAssetHistory;
         updatePayload.payload = clonedPayload;
       }
     }
@@ -1863,6 +2370,20 @@ export class FirestoreSubmissionAdapter {
       Object.assign(existing, integrity.stampedUpdates);
     }
 
+    await this.recordAuditEvent({
+      eventType: 'DOCUMENT_REPLACED',
+      submissionId: targetSubmissionIdForGcs,
+      uniqueId: resolvedUniqueId,
+      docType: canonicalDocType,
+      previousRevision: currentRevision,
+      newRevision,
+      actorId: input.actorId || 'system',
+      actorRole: input.actorRole || 'SYSTEM',
+      timestamp: now,
+      requestId: input.requestId,
+      previousAssetPreserved: true,
+    });
+
     return {
       status: 'success',
       statusCode: 200,
@@ -1873,6 +2394,176 @@ export class FirestoreSubmissionAdapter {
       cellFormula,
       gcsUri,
       newFileId,
+      previousFileId: prevLatestAtt?.newFileId,
+      oldAssetStatus: 'SUPERSEDED',
+      newRevision,
+      version: newRevision,
+      revisionNumber: newRevision,
+      rowVersion: integrity.rowVersion,
+      rowHash: integrity.rowHash,
+      updatedAt: now,
+      requestId: input.requestId,
+    };
+  }
+
+  /**
+   * DELETE ASSET (non-destructive): Clears active reference from a single document slot,
+   * retains the underlying GCS object untouched, records it in assetHistory, and writes
+   * a DOCUMENT_REMOVED audit event.
+   */
+  public async deleteAsset(input: {
+    submissionId: string;
+    docType: string;
+    expectedRevision?: number;
+    expectedVersion?: number;
+    actorId?: string;
+    actorRole?: string;
+    reason?: string;
+    requestId?: string;
+  }): Promise<CanonicalSubmissionResult> {
+    const { submissionId, docType } = input;
+    const now = new Date().toISOString();
+    const db = await this.getDb();
+
+    let existing: any = null;
+    let resolvedRef: any = null;
+    if (db) {
+      const resolved = await this.resolveSubmissionDoc(submissionId, db);
+      if (!resolved || resolved.data.deletedAt || resolved.data.isDeleted === true || resolved.data.status === 'DELETED') {
+        return {
+          status: 'error',
+          statusCode: 404,
+          code: 'NOT_FOUND',
+          message: `Submission ${submissionId} not found.`,
+        };
+      }
+      existing = resolved.data;
+      resolvedRef = resolved.ref;
+    } else {
+      existing = this.resolveMockSubmission(submissionId);
+      if (!existing || existing.deletedAt || existing.isDeleted === true || existing.status === 'DELETED') {
+        return {
+          status: 'error',
+          statusCode: 404,
+          code: 'NOT_FOUND',
+          message: `Submission ${submissionId} not found.`,
+        };
+      }
+    }
+
+    const currentRevision = Number(existing.version || existing.revisionNumber || 1);
+    const expectedRev = input.expectedRevision !== undefined ? input.expectedRevision : input.expectedVersion;
+    if (expectedRev !== undefined && currentRevision !== expectedRev) {
+      return {
+        status: 'conflict',
+        statusCode: 409,
+        code: 'OCC_CONFLICT',
+        message: `OCC conflict during document removal: expected revision ${expectedRev} but current revision is ${currentRevision}.`,
+        currentVersion: currentRevision,
+        expectedVersion: expectedRev,
+        requestId: input.requestId,
+      };
+    }
+
+    const slot = getSlotDescriptorForDocType(docType);
+    if (!slot) {
+      return {
+        status: 'error',
+        statusCode: 400,
+        code: 'INVALID_DOC_TYPE',
+        message: `Unsupported document slot '${docType}'.`,
+        requestId: input.requestId,
+      };
+    }
+
+    const resolvedUniqueId = existing.uniqueId || existing['1\nUnique Identifier'] || submissionId;
+    const targetSubmissionId = existing.id || existing.clientSubmissionId || submissionId;
+    const newRevision = currentRevision + 1;
+    const existingAttachments = Array.isArray(existing.attachments) ? clonePayloadValue(existing.attachments) : [];
+    const removedAtt = existingAttachments.find(
+      (att: any) => normalizeDocTypeCanonical(att?.docType || att?.canonicalDocType || att?.type || '') === slot.docType
+    );
+    const prevRef = findExistingSlotRef(existing, slot) || removedAtt?.gcsUri || removedAtt?.url;
+    const existingAssetHistory = Array.isArray(existing.assetHistory) ? clonePayloadValue(existing.assetHistory) : [];
+
+    const nextAssetHistory = [
+      ...existingAssetHistory,
+      {
+        docType: slot.docType,
+        status: 'REMOVED',
+        previousRevision: currentRevision,
+        newRevision,
+        removedAt: now,
+        actorId: input.actorId || 'system',
+        actorRole: input.actorRole || 'SYSTEM',
+        requestId: input.requestId,
+        previousAssetPreserved: true,
+        ...(input.reason ? { reason: input.reason } : {}),
+        ...(removedAtt?.sha256 ? { previousSha256: removedAtt.sha256 } : {}),
+        ...(removedAtt?.newFileId ? { previousFileId: removedAtt.newFileId } : {}),
+      },
+    ];
+
+    const attachments = existingAttachments.filter(
+      (att: any) => normalizeDocTypeCanonical(att?.docType || att?.canonicalDocType || att?.type || '') !== slot.docType
+    );
+
+    const updatePayload: Record<string, any> = {
+      version: newRevision,
+      revisionNumber: newRevision,
+      attachments,
+      assetHistory: nextAssetHistory,
+      updatedAt: now,
+    };
+
+    for (const k of getAllKeysForSlot(slot)) {
+      updatePayload[k] = '';
+    }
+    const hasFlag = HAS_DOC_FLAG_MAP[slot.docType];
+    if (hasFlag) {
+      updatePayload[hasFlag] = false;
+    }
+
+    const clonedPayload = existing.payload ? clonePayloadValue(existing.payload) : undefined;
+    if (clonedPayload && typeof clonedPayload === 'object') {
+      clearSlotKeysInObject(clonedPayload, slot);
+      clonedPayload.attachments = attachments;
+      clonedPayload.assetHistory = nextAssetHistory;
+      clonedPayload.version = newRevision;
+      clonedPayload.revisionNumber = newRevision;
+      clonedPayload.updatedAt = now;
+      updatePayload.payload = clonedPayload;
+    }
+
+    const integrity = stampSubmissionRowIntegrity(existing, updatePayload);
+    if (db && resolvedRef) {
+      await resolvedRef.update(integrity.stampedUpdates);
+    } else if (existing) {
+      Object.assign(existing, integrity.stampedUpdates);
+    }
+
+    await this.recordAuditEvent({
+      eventType: 'DOCUMENT_REMOVED',
+      submissionId: targetSubmissionId,
+      uniqueId: resolvedUniqueId,
+      docType: slot.docType,
+      previousRevision: currentRevision,
+      newRevision,
+      actorId: input.actorId || 'system',
+      actorRole: input.actorRole || 'SYSTEM',
+      timestamp: now,
+      requestId: input.requestId,
+      previousAssetPreserved: Boolean(prevRef),
+    });
+
+    return {
+      status: 'success',
+      statusCode: 200,
+      acknowledged: true,
+      remoteSubmissionId: targetSubmissionId,
+      uniqueId: resolvedUniqueId,
+      docType: slot.docType,
+      oldAssetStatus: 'REMOVED',
       newRevision,
       version: newRevision,
       revisionNumber: newRevision,
@@ -2027,5 +2718,82 @@ export class FirestoreSubmissionAdapter {
       payload: data.payload && typeof data.payload === 'object' ? { ...data.payload } : {},
       doc: { ...data },
     };
+  }
+
+  /**
+   * Persists a non-PII audit event to Firestore `audit_events` collection (or mock array).
+   * Strips any accidental bucketName, storageKey, gcsUri, or cellFormula before persistence.
+   */
+  public async recordAuditEvent(event: Record<string, any>): Promise<void> {
+    const cleanEvent: Record<string, any> = {};
+    for (const [k, v] of Object.entries(event || {})) {
+      if (
+        ['bucketName', 'storageKey', 'storagePath', 'gcsUri', 'cellFormula', 'driveCellFormula'].includes(k)
+      ) {
+        continue;
+      }
+      if (typeof v === 'string' && v.trim().toLowerCase().startsWith('gcs://')) {
+        continue;
+      }
+      cleanEvent[k] = v;
+    }
+    const timestamp = cleanEvent.timestamp || new Date().toISOString();
+    const id = `audit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const record = {
+      id,
+      ...cleanEvent,
+      timestamp,
+    };
+
+    try {
+      const db = await this.getDb();
+      if (db) {
+        await db.collection('audit_events').doc(id).set(record);
+      } else {
+        this.mockAuditEvents.push(record);
+      }
+    } catch (err: any) {
+      console.warn('[FIRESTORE_AUDIT] Non-fatal audit_events write warning:', err?.message || err);
+    }
+  }
+
+  /**
+   * Queries sanitized audit events for a given submission ID / uniqueId from Firestore `audit_events`.
+   */
+  public async getSubmissionAuditEvents(submissionId: string, uniqueId?: string): Promise<Array<Record<string, any>>> {
+    const targets = new Set<string>([submissionId, ...(uniqueId ? [uniqueId] : [])].filter(Boolean));
+    try {
+      const db = await this.getDb();
+      if (db) {
+        const results: Record<string, any>[] = [];
+        for (const t of targets) {
+          const snap = await db.collection('audit_events').where('submissionId', '==', t).get();
+          for (const d of snap.docs || []) {
+            results.push(typeof d.data === 'function' ? d.data() : d);
+          }
+          if (t !== submissionId) {
+            const snapU = await db.collection('audit_events').where('uniqueId', '==', t).get();
+            for (const d of snapU.docs || []) {
+              results.push(typeof d.data === 'function' ? d.data() : d);
+            }
+          }
+        }
+        const seen = new Set<string>();
+        return results
+          .filter((ev) => {
+            const key = String(ev.id || `${ev.eventType}-${ev.timestamp}-${ev.docType}`);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          })
+          .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+      }
+      return this.mockAuditEvents
+        .filter((ev) => targets.has(String(ev.submissionId || '')) || targets.has(String(ev.uniqueId || '')))
+        .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+    } catch (err: any) {
+      console.warn('[FIRESTORE_AUDIT] Error reading audit_events:', err?.message || err);
+      return [];
+    }
   }
 }

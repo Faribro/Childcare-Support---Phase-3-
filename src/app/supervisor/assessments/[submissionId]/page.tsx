@@ -217,7 +217,7 @@ export default function SupervisorAssessmentDetailPage() {
                 <div>
                   <div className="font-bold text-slate-800">Version 1 Initial Baseline Creation</div>
                   <div className="text-slate-500 mt-0.5">
-                    Recorded on {record.createdAt || record.updatedAt || 'creation'} by caseworker. No subsequent mutations logged.
+                    Recorded on {record.createdAt || record.updatedAt || 'creation'} by field worker. No subsequent mutations logged.
                   </div>
                 </div>
               </div>

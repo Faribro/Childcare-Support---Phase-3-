@@ -1,16 +1,16 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { AppShell } from '@/components/layout/AppShell';
 import { SupervisorTabNav } from '@/components/supervisor/SupervisorTabNav';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 import { EvaluationLoginModal } from '@/components/auth/EvaluationLoginModal';
+import { useSmartRealtimeRefresh } from '@/hooks/useSmartRealtimeRefresh';
 import { Button } from '@/components/ui/Button';
 import {
   Users,
   Search,
-  RefreshCw,
   Loader2,
   Shield,
   MapPin,
@@ -52,26 +52,35 @@ export default function SupervisorFieldWorkersPage() {
   const isAuthorized =
     user?.role === 'STATE_REVIEWER' || user?.role === 'LEADERSHIP' || user?.role === 'ADMIN';
 
-  const fetchFieldWorkers = async () => {
-    setIsLoading(true);
-    setError(null);
+  const fetchFieldWorkers = useCallback(async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setIsLoading(true);
+      setError(null);
+    }
     try {
       const res = await fetch('/api/supervisor/field-workers', {
+        cache: 'no-store',
         headers: { Accept: 'application/json' },
       });
       const json = await res.json();
       if (!res.ok || json.status === 'error') {
-        setError(json.error || 'Failed to retrieve field workers directory.');
+        if (!options?.silent) {
+          setError(json.error || 'Failed to retrieve field workers directory.');
+        }
       } else {
         setWorkers(json.data.fieldWorkers || []);
         setStateScope(json.data.stateScope || '');
       }
     } catch {
-      setError('Network error while retrieving field workers directory.');
+      if (!options?.silent) {
+        setError('Network error while retrieving field workers directory.');
+      }
     } finally {
-      setIsLoading(false);
+      if (!options?.silent) {
+        setIsLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (isLoaded && isUnlocked && isAuthorized) {
@@ -79,7 +88,13 @@ export default function SupervisorFieldWorkersPage() {
     } else if (isLoaded) {
       setIsLoading(false);
     }
-  }, [isLoaded, isUnlocked, isAuthorized]);
+  }, [isLoaded, isUnlocked, isAuthorized, fetchFieldWorkers]);
+
+  useSmartRealtimeRefresh(() => fetchFieldWorkers({ silent: true }), {
+    enabled: Boolean(isLoaded && isUnlocked && isAuthorized),
+    intervalMs: 5000,
+    events: ['child_nutrition:field_workers_updated'],
+  });
 
   const uniqueDistricts = useMemo(() => {
     const set = new Set<string>();
@@ -163,20 +178,7 @@ export default function SupervisorFieldWorkersPage() {
   return (
     <AppShell>
       <div className="flex-1 w-full max-w-7xl mx-auto px-4 pt-2 pb-6 sm:pt-3 sm:pb-8 sm:px-6 lg:px-8 space-y-5">
-        <SupervisorTabNav
-          rightAction={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={fetchFieldWorkers}
-              disabled={isLoading}
-              className="h-9 px-3.5 text-xs font-semibold text-[#093282] bg-sky-50/80 hover:bg-sky-100 border border-sky-200 rounded-full gap-1.5 cursor-pointer transition-colors"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-[#155AD1] ${isLoading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </Button>
-          }
-        />
+        <SupervisorTabNav />
 
         {/* State Reviewer Header & KPI Summary (Authority Cosmic Royal Blue) */}
         <div
@@ -213,7 +215,7 @@ export default function SupervisorFieldWorkersPage() {
                 Field Workers Directory
               </h1>
               <p className="text-xs sm:text-sm text-sky-100/90 mt-1 max-w-2xl">
-                Active caseworkers collecting child nutrition assessments in {displayState}. View onboarded staff, assigned districts, SR/SSR partnerships, and survey submission volume.
+                Active field workers collecting child nutrition assessments in {displayState}. View onboarded staff, assigned districts, SR/SSR partnerships, and survey submission volume.
               </p>
             </div>
             <div className="relative z-10 flex items-center gap-2 self-start sm:self-auto">
@@ -306,7 +308,7 @@ export default function SupervisorFieldWorkersPage() {
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
-                  <th className="py-3.5 px-4">Field Caseworker</th>
+                  <th className="py-3.5 px-4">Field Worker</th>
                   <th className="py-3.5 px-4">Assigned Location</th>
                   <th className="py-3.5 px-4">SR / SSR Partner</th>
                   <th className="py-3.5 px-4 text-center">Submissions</th>
@@ -329,8 +331,8 @@ export default function SupervisorFieldWorkersPage() {
                       <p className="font-semibold text-slate-700">No field workers found</p>
                       <p className="text-xs text-slate-400 max-w-sm mx-auto">
                         {searchTerm || districtFilter !== 'ALL'
-                          ? 'No caseworkers match the active search and filter criteria.'
-                          : `No field workers have registered in ${displayState} yet. Send team invitation codes to onboard local caseworkers.`}
+                          ? 'No field workers match the active search and filter criteria.'
+                          : `No field workers have registered in ${displayState} yet. Send team invitation codes to onboard local field workers.`}
                       </p>
                     </td>
                   </tr>

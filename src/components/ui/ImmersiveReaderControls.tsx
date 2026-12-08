@@ -33,6 +33,8 @@ export const FORM_READING_SEQUENCE: ReadingItem[] = [
     isFilled: (fd) => str(fd.caregiverName) },
   { id: 'q-caregiver-rel',      aliases: ['caregiver-relationship'],      textKey: 'caregiver_relationship',
     isFilled: (fd) => str(fd.caregiverRelationship) },
+  { id: 'q-caregiver-contact',  aliases: ['demographics-contactNumber', 'demographics-contactNumber-input'], textKey: 'caregiver_contact',
+    isFilled: (fd) => fd.noPhoneAvailable === true || (typeof fd.contactNumber === 'string' && fd.contactNumber.trim().length >= 10) },
   { id: 'q-caregiver-sig',      aliases: ['caregiver-signature'],      textKey: 'caregiver_signature_sub',
     isFilled: (_fd, sig) => sig },
 

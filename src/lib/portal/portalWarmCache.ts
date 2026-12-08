@@ -184,7 +184,7 @@ export function resolveFieldPrincipalKey(input?: FieldPrincipalInput): string | 
         resolvedProfile.googleEmail ||
         resolvedProfile.email ||
         (resolvedProfile.name &&
-          resolvedProfile.name !== 'Field Caseworker' &&
+          resolvedProfile.name !== 'Field Worker' &&
           resolvedProfile.assignedState))
   );
 

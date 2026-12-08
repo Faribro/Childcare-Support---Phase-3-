@@ -16,18 +16,18 @@ import { FIELD_REGISTRY } from '@/lib/validations/formValidationRegistry';
 import { validateServerSubmissionIntake } from '@/lib/server/intakeValidation';
 import { type AssessmentRecord } from '@/types/domain';
 
-describe('UI Correction 1: Removal of Duplicate Fields', () => {
-  it('retains single authoritative caregiver contact in demographics, mapped to Sheet Column 16', () => {
-    // Verify field validation registry points contactNumber to demographics, not consent
+describe('UI Correction 1: Caregiver Contact Single Canonical Placement & Stored Key Preservation', () => {
+  it('places authoritative caregiver contact in consent section (Section 1) while keeping stored key demographics.contactNumber mapped to Sheet Column 16', () => {
+    // Verify field validation registry points demographics.contactNumber to consent (Section 1), preserving stored key
     const phoneMeta = FIELD_REGISTRY['demographics.contactNumber'];
     expect(phoneMeta).toBeDefined();
-    expect(phoneMeta.sectionKey).toBe('demographics');
+    expect(phoneMeta.sectionKey).toBe('consent');
 
     const shortPhoneMeta = FIELD_REGISTRY['contactNumber'];
     expect(shortPhoneMeta).toBeDefined();
-    expect(shortPhoneMeta.sectionKey).toBe('demographics');
+    expect(shortPhoneMeta.sectionKey).toBe('consent');
 
-    // Ensure no registration exists under consent
+    // Ensure no separate consent.contactNumber storage key exists (zero data migration)
     const consentPhone = FIELD_REGISTRY['consent.contactNumber'];
     expect(consentPhone).toBeUndefined();
   });

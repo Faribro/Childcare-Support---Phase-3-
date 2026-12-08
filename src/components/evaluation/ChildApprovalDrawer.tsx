@@ -257,7 +257,7 @@ export function ChildApprovalDrawer({
             </span>
           </div>
 
-          {/* Location & Caseworker Metadata */}
+          {/* Location & Field Worker Metadata */}
           <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-4 space-y-2.5 text-xs">
             <div className="flex items-center justify-between">
               <span className="text-slate-500 font-medium flex items-center gap-1.5">
@@ -270,7 +270,7 @@ export function ChildApprovalDrawer({
 
             <div className="flex items-center justify-between">
               <span className="text-slate-500 font-medium flex items-center gap-1.5">
-                <User className="h-3.5 w-3.5 text-[#155AD1]" /> Caseworker
+                <User className="h-3.5 w-3.5 text-[#155AD1]" /> Field Worker
               </span>
               <span className="font-semibold text-slate-900">{row.workerName}</span>
             </div>

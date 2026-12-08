@@ -18,6 +18,7 @@ import type { AssessmentRecord } from '@/types/domain';
 import { MiniatureGardenPlayground } from '@/components/garden/MiniatureGardenPlayground';
 import { useScrollSoundscape } from '@/lib/audio/useScrollSoundscape';
 import { RocketSurveyButton } from '@/components/launch/RocketSurveyButton';
+import { AnimatedHeartUnlock } from '@/components/ui/AnimatedHeartUnlock';
 import { useLaunchTransitionStore, selectIsLaunching } from '@/store/useLaunchTransitionStore';
 import { DASHBOARD_COPY } from '@/lib/constants/dashboardCopy';
 import type { FieldPrincipalInput, RouterPrefetchLike } from '@/lib/portal/portalWarmCache';
@@ -29,6 +30,8 @@ import {
   SubmittedPortalGlow,
   PortalStatusIndicator,
 } from '@/components/portal/PortalVisualEffects';
+import { BANK_PLANET_BLINK_CSS } from '@/components/dashboard/cosmicStyles';
+import { useBankPlanetTransitionAlert } from '@/hooks/useBankPlanetTransitionAlert';
 
 const FALLBACK_BROWSER_ROUTER: RouterPrefetchLike = {
   push: (href: string) => {
@@ -108,6 +111,8 @@ const COSMIC_STYLES = `
     animation-play-state: paused !important;
   }
 
+  ${BANK_PLANET_BLINK_CSS}
+
   @media (prefers-reduced-motion: reduce) {
     .kobo-star, .kobo-float-d, .kobo-float-o, .kobo-float-p,
     .kobo-flame, .kobo-halo-active, .kobo-sun-rays, .kobo-gem {
@@ -151,6 +156,12 @@ export function MobileKoboHomeScreen({
   // Pendings represents Missing Documents ONLY (Bank Details has its own dedicated planet)
   const pendingsTotal         = effectiveMissingDocs;
   const totalActionable       = count + effectiveWaitingCount + effectiveMissingDocs + effectiveBankPending;
+
+  const bankPlanet = useBankPlanetTransitionAlert({
+    count: effectiveBankPending,
+    scopeKey: principal?.user?.userId ? `mobile:${principal.user.userId}` : 'mobile:default',
+    idleHaloClass: 'opacity-65',
+  });
 
   // ── State ───────────────────────────────────────────────────────────────────
   const isGlobalLaunching = useLaunchTransitionStore(selectIsLaunching);
@@ -241,7 +252,7 @@ export function MobileKoboHomeScreen({
   // ─────────────────────────────────────────────────────────────────────────────
   return (
     <div
-      className={`md:hidden relative flex w-full flex-col justify-between overflow-x-hidden select-none ${
+      className={`md:hidden relative flex flex-1 w-full flex-col justify-between overflow-x-hidden select-none ${
         animationsEnabled ? '' : 'kobo-animations-paused'
       }`}
       style={{ minHeight: 'calc(100svh - 56px)' }}
@@ -462,6 +473,20 @@ export function MobileKoboHomeScreen({
           </div>
         )}
 
+        {/* ── 0.5 HERO TITLE + STABLE NUMBERED HEART ROW ── */}
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h1
+            className="text-[17px] font-black tracking-[-0.015em] text-white leading-tight truncate"
+            style={{
+              textShadow:
+                '0 1px 0 rgba(8,28,78,0.95), 0 -1px 0 rgba(8,28,78,0.85), 1px 0 0 rgba(8,28,78,0.85), -1px 0 0 rgba(8,28,78,0.85), 0 3px 10px rgba(8,28,78,0.65)',
+            }}
+          >
+            Child Nutrition &amp; Support Form
+          </h1>
+          <AnimatedHeartUnlock size="sm" />
+        </div>
+
         {/* ── 1. UNIFIED SPACESHIP "Start New Survey" CTA (Pointing Right) with 3.0s Zustand Launch ── */}
         <div className="flex justify-center pt-0.5">
           <RocketSurveyButton
@@ -616,9 +641,7 @@ export function MobileKoboHomeScreen({
               <div className="kobo-float-o relative">
                 <div
                   aria-hidden="true"
-                  className={`pointer-events-none absolute -inset-2 rounded-full blur-md ${
-                    effectiveBankPending >= 1 ? 'kobo-halo-active' : 'opacity-65'
-                  }`}
+                  className={`pointer-events-none absolute -inset-2 rounded-full blur-md ${bankPlanet.haloClassName}`}
                   style={{
                     background:
                       'radial-gradient(circle, rgba(52,211,153,0.62) 0%, rgba(16,185,129,0) 70%)',
@@ -628,10 +651,14 @@ export function MobileKoboHomeScreen({
                   href="/assessment/sync?tab=bank"
                   prefetch={true}
                   {...getPortalProps('bank')}
+                  data-testid="bank-details-planet-mobile"
+                  data-bank-planet-state={bankPlanet.visualState}
+                  data-bank-blink-cycle={String(bankPlanet.blinkCycle)}
+                  data-bank-pending-count={String(effectiveBankPending)}
                   aria-label={`Bank Details: ${effectiveBankPending} - View bank details`}
                   className={`relative block h-[138px] w-[138px] min-[390px]:h-[150px] min-[390px]:w-[150px] cursor-pointer rounded-full transition-transform duration-150 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
-                    activePortal === 'bank' ? 'scale-[0.96]' : ''
-                  }`}
+                    bankPlanet.planetBlinkClassName
+                  } ${activePortal === 'bank' ? 'scale-[0.96]' : ''}`}
                 >
                   {/* Luminous comic emerald sphere */}
                   <div
@@ -923,11 +950,11 @@ export function MobileKoboHomeScreen({
               prefetch={true}
               {...getPortalProps('submitted')}
               aria-label={`Submitted surveys: ${submittedCount ?? 0} - Confirmed on central server`}
-              className="group relative flex h-[116px] w-[328px] items-end justify-center cursor-pointer transition-transform duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-3xl"
+              className="group relative flex h-[116px] w-full max-w-[344px] items-end justify-center cursor-pointer transition-transform duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-3xl"
             >
-              {/* Radiant Golden Sun — tucked HIGHER & FURTHER LEFT behind cloud's right edge (z-10) */}
+              {/* Radiant Golden Sun — tucked cleanly at upper-right clear of cloud text and chevron (z-10) */}
               <div
-                className={`pointer-events-none absolute right-[18px] top-[0px] z-10 flex h-[88px] w-[88px] items-center justify-center will-change-transform ${
+                className={`pointer-events-none absolute right-[4px] top-[0px] z-10 flex h-[84px] w-[84px] items-center justify-center will-change-transform ${
                   activePortal === 'submitted' ? 'portal-sun-rise-active' : ''
                 }`}
               >
@@ -992,9 +1019,9 @@ export function MobileKoboHomeScreen({
                 </div>
               </div>
 
-              {/* Sculpted Comic Cloud — centered, overlapping Sun's lower-left curve (z-20) */}
+              {/* Sculpted Comic Cloud — positioned left of Sun so text & chevron never collide (z-20) */}
               <div
-                className={`relative z-20 mr-10 mb-1 flex h-[76px] w-[244px] items-center justify-center will-change-transform ${
+                className={`relative z-20 mr-[68px] mb-1 flex h-[76px] w-[246px] items-center justify-center will-change-transform ${
                   activePortal === 'submitted' ? 'portal-cloud-glide-active' : ''
                 }`}
               >
@@ -1021,8 +1048,8 @@ export function MobileKoboHomeScreen({
                 </svg>
 
                 {/* Cloud foreground content */}
-                <div className="relative z-10 flex w-full items-center justify-between px-5 pt-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                <div className="relative z-10 flex w-full items-center justify-between px-4 pt-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100/95 ring-1 ring-emerald-200/80">
                       <CheckCircle2
                         className="h-5 w-5 text-emerald-600 stroke-[2.3]"
@@ -1075,7 +1102,7 @@ export function MobileKoboHomeScreen({
       {/* ═══════════════════════════════════════════════════════════════════════
           LAYER 2 — BOTTOM PLAYGROUND FOOTER + VIEWPORT-SAFE PAUSE BUTTON
       ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="relative z-10 mt-auto w-full pb-[env(safe-area-inset-bottom)]">
+      <div className="relative z-10 mt-auto w-full">
         {/* Translucent Pause / Play control anchored cleanly in open lower-left sky */}
         <button
           type="button"
@@ -1128,6 +1155,7 @@ export function MobileKoboHomeScreen({
           hideControls
           isPaused={!animationsEnabled || isGlobalLaunching}
         />
+        <div aria-hidden="true" className="w-full h-[env(safe-area-inset-bottom)] bg-[#3f6212]" />
       </div>
 
       <PortalStatusIndicator

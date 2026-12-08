@@ -78,6 +78,7 @@ export interface StateTeamAccessInvitation {
   id: string;
   invitedEmail: string;
   assignedState: string;
+  organization?: string;
   codeSalt: string;
   codeVerifier: string;
   status: StateTeamAccessInvitationStatus;

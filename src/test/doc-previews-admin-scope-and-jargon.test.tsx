@@ -384,11 +384,11 @@ describe('Document Verification, Previews, Info Popover, Jargon Removal & Admin 
       expect(screen.queryByText(/Dossier/i)).toBeNull();
       expect(screen.getByLabelText('View record for Ananya Kale')).toBeDefined();
 
-      // Click (i) button next to Intake Pending
+      // Click (i) button next to Docs Pending
       const infoButtons = screen.getAllByRole('button', { name: /View missing items for Ananya Kale/i });
       fireEvent.click(infoButtons[0]);
 
-      const dialog = screen.getByRole('dialog', { name: /Intake Pending details for Ananya Kale/i });
+      const dialog = screen.getByRole('dialog', { name: /Docs Pending details for Ananya Kale/i });
       expect(dialog).toBeDefined();
       expect(screen.getByText('Aadhaar Card')).toBeDefined();
       expect(screen.getByText('Caregiver Signature')).toBeDefined();

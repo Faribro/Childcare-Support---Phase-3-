@@ -228,8 +228,26 @@ export async function markSubmitted(
   const now = ack.updatedAt || ack.submittedAt || ack.acceptedAt || new Date().toISOString();
 
   await db.transaction('rw', [db.drafts, db.syncQueue], async () => {
+    const queueItem = await db.syncQueue.get(queueId);
+    const updatedPayload: any = queueItem?.payload ? { ...(queueItem.payload as any) } : {};
+    if (ack.remoteSubmissionId) {
+      updatedPayload.remoteSubmissionId = ack.remoteSubmissionId;
+    }
+    if (ack.version !== undefined) {
+      updatedPayload.version = ack.version;
+      updatedPayload.revisionNumber = ack.version;
+    }
+    updatedPayload.updatedAt = now;
+    if ('changes' in updatedPayload) {
+      delete updatedPayload.changes;
+    }
+
     await db.syncQueue.update(queueId, {
       status: 'synced',
+      ...(ack.remoteSubmissionId ? { remoteSubmissionId: ack.remoteSubmissionId } : {}),
+      ...(ack.version !== undefined ? { expectedVersion: ack.version } : {}),
+      acknowledged: true,
+      payload: updatedPayload,
       errorMessage: null,
       nextRetryTimestamp: null,
       requestId: ack.requestId || null,
@@ -246,6 +264,71 @@ export async function markSubmitted(
       });
     }
   });
+}
+
+/**
+ * Synchronizes local Dexie queue items & drafts after an inline asset replacement/removal
+ * or server-side mutation so subsequent edits use the latest server version & doc state.
+ */
+export async function syncRemoteRevisionLocally(
+  identifiers: string[],
+  remoteSubmissionId: string | undefined,
+  version: number,
+  fieldUpdates?: Record<string, any>
+): Promise<void> {
+  const validIds = new Set(identifiers.map((x) => String(x || '').trim()).filter(Boolean));
+  if (validIds.size === 0) return;
+  const now = new Date().toISOString();
+
+  try {
+    await db.transaction('rw', [db.drafts, db.syncQueue], async () => {
+      const queueItems = await db.syncQueue.toArray();
+      for (const item of queueItems) {
+        const p = (item.payload || {}) as any;
+        const matches =
+          validIds.has(String(item.submissionUuid || '')) ||
+          validIds.has(String(item.remoteSubmissionId || '')) ||
+          validIds.has(String(p.uuid || '')) ||
+          validIds.has(String(p.clientSubmissionId || '')) ||
+          validIds.has(String(p.remoteSubmissionId || '')) ||
+          validIds.has(String(p.demographics?.artNumber || '')) ||
+          validIds.has(String(p.uniqueId || ''));
+        if (!matches || !item.id) continue;
+        const nextPayload = {
+          ...p,
+          ...(remoteSubmissionId ? { remoteSubmissionId } : {}),
+          version,
+          revisionNumber: version,
+          updatedAt: now,
+          ...(fieldUpdates || {}),
+        };
+        await db.syncQueue.update(item.id, {
+          ...(remoteSubmissionId ? { remoteSubmissionId } : {}),
+          expectedVersion: version,
+          payload: nextPayload,
+        });
+      }
+
+      const drafts = await db.drafts.toArray();
+      for (const draft of drafts) {
+        const matches =
+          validIds.has(String(draft.uuid || '')) ||
+          validIds.has(String((draft as any).clientSubmissionId || '')) ||
+          validIds.has(String(draft.remoteSubmissionId || '')) ||
+          validIds.has(String(draft.demographics?.artNumber || '')) ||
+          validIds.has(String((draft as any).uniqueId || ''));
+        if (!matches || !draft.id) continue;
+        await db.drafts.update(draft.id, {
+          ...(remoteSubmissionId ? { remoteSubmissionId } : {}),
+          version,
+          updatedAt: now,
+          ...(fieldUpdates || {}),
+        });
+      }
+    });
+  } catch {
+    // Non-fatal in test/restricted environments
+  }
 }
 
 // ---------------------------------------------------------------------------

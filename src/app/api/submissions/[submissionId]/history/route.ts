@@ -94,7 +94,12 @@ export async function GET(
       resolvedRecord.remoteSubmissionId ||
       resolvedRecord.uniqueId ||
       submissionId;
-    const history = mockRecord ? MockSheetStore.getHistory(remoteId) : [];
+    const mockHistory = mockRecord ? MockSheetStore.getHistory(remoteId) : [];
+    const firestoreAuditHistory =
+      !mockRecord && typeof (canonicalSubmissionAdapter as any).getSubmissionAuditHistory === 'function'
+        ? await canonicalSubmissionAdapter.getSubmissionAuditHistory(remoteId, resolvedRecord.uniqueId)
+        : [];
+    const history = [...firestoreAuditHistory, ...mockHistory];
 
     return NextResponse.json(
       {
@@ -102,6 +107,7 @@ export async function GET(
         remoteSubmissionId: remoteId,
         currentVersion: mockRecord?.version ?? resolvedRecord.version ?? 1,
         history,
+        assetHistory: Array.isArray(resolvedRecord.assetHistory) ? resolvedRecord.assetHistory : [],
       },
       { status: 200, headers: HISTORY_NO_STORE_HEADERS }
     );

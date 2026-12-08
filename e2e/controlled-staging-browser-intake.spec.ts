@@ -228,8 +228,8 @@ test.describe('Forms Tab Layout Simplification & Survey Workflow', () => {
     await page.waitForLoadState('domcontentloaded');
     await expect(page.locator(`text=${uniqueChildName}`).first()).toBeVisible({ timeout: 10000 });
 
-    // Reopen draft via Resume Intake action
-    const resumeBtn = page.getByRole('button', { name: /Resume Intake/i }).first();
+    // Reopen draft via Resume Survey action
+    const resumeBtn = page.getByRole('button', { name: /Resume Survey/i }).first();
     await resumeBtn.click({ force: true });
     await page.waitForURL('**/assessment/draft/**');
     await page.waitForLoadState('domcontentloaded');
@@ -245,7 +245,7 @@ test.describe('Forms Tab Layout Simplification & Survey Workflow', () => {
 
     // Complete review confirmation
     await page.locator('#review-allInfoCorrect input[name="allInfoCorrect"]').first().check({ force: true });
-    await page.locator('#review-formSubmittedBy').fill('Caseworker Meera');
+    await page.locator('#review-formSubmittedBy').fill('Field Worker Meera');
 
     // Submit Survey
     const submitBtn = page.locator('#btn-submit-survey, button:has-text("Submit Survey")').first();

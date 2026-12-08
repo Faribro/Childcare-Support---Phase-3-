@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { supervisorReadModel } from '@/lib/read-model/supervisorReadModel';
+import { clearHeartGateUnlocked } from './heartGate';
 
 const STORAGE_KEY = 'child_nutrition_evaluation_unlocked';
 const EVENT_NAME = 'child_nutrition:evaluation_unlock_changed';
@@ -32,7 +33,7 @@ export function isEvaluationUnlocked(): boolean {
     if (!cachedUser) return false;
     const parsed = JSON.parse(cachedUser);
     if (!parsed || parsed.isVerified !== true) return false;
-    // Field caseworkers are FOREVER locked and excluded from Evaluation access
+    // Field workers are FOREVER locked and excluded from Evaluation access
     if (parsed.role === 'FIELD_USER') return false;
     const allowedEvalRoles = ['STATE_REVIEWER', 'LEADERSHIP', 'ADMIN', 'AUDITOR'];
     return allowedEvalRoles.includes(parsed.role);
@@ -163,14 +164,14 @@ export function useEvaluationAccess() {
                 supervisorReadModel.initiateFetch(true).catch(() => {});
               }
             }
-          } else if (active) {
-            // Unauthenticated response (e.g. isVerified: false): clear cached credentials
+          } else if (active && json?.data && json.data.isVerified === false) {
+            // Unauthenticated response (isVerified: false): clear cached credentials
             setUser(null);
             setUnlocked(false);
             setEvaluationUnlocked(false, null);
           }
-        } else if (active) {
-          // 401 or non-200: clear credentials
+        } else if (active && (res.status === 401 || res.status === 403)) {
+          // Definitive auth rejection: clear credentials
           setUser(null);
           setUnlocked(false);
           setEvaluationUnlocked(false, null);
@@ -278,8 +279,9 @@ export function useEvaluationAccess() {
       await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     } finally {
       try {
+        clearHeartGateUnlocked();
         if (typeof window !== 'undefined') {
-          window.sessionStorage.removeItem('csc_admin_gate_token');
+          window.sessionStorage.removeItem('csc_state_gate_token');
         }
       } catch (_) {}
       setUser(null);

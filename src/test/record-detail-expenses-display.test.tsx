@@ -8,7 +8,7 @@
 
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { ExpensesAndApprovalGrid } from '@/components/education/ExpensesAndApprovalGrid';
 
 vi.mock('@/components/ui/PhotoUpload', () => ({
@@ -39,42 +39,45 @@ const baseSupport = {
 };
 
 describe('Issue #42 - ExpensesAndApprovalGrid read-only attachment display', () => {
-  it('shows "View Fee Receipt" link when feeReceiptPhotoUrl is populated', () => {
-    render(
+  it('shows inline same-window preview and modal for Fee Receipt when feeReceiptPhotoUrl is populated', () => {
+    const { container } = render(
       React.createElement(ExpensesAndApprovalGrid, {
         isReadOnly: true,
-        currentExpenses: { ...baseExpenses, feeReceiptPhotoUrl: 'https://drive.google.com/file/d/abc123', marksheetPhotoUrl: undefined },
+        currentExpenses: { ...baseExpenses, feeReceiptPhotoUrl: '/api/submissions/sub-1/asset?docType=feeReceiptPhoto', marksheetPhotoUrl: undefined },
         requiredSupport: baseSupport,
         onCurrentExpenseChange: noop,
         onRequiredSupportChange: noop,
       })
     );
-    const link = screen.getByRole('link', { name: /open school fee receipt document/i });
-    expect(link).toBeDefined();
-    expect(link.getAttribute('href')).toBe('https://drive.google.com/file/d/abc123');
-    expect(link.getAttribute('target')).toBe('_blank');
+    expect(container.querySelector('a[target="_blank"]')).toBeNull();
+    const viewBtn = screen.getByRole('button', { name: /view school fee receipt document/i });
+    expect(viewBtn).toBeDefined();
+
+    fireEvent.click(viewBtn);
+    expect(screen.getByRole('dialog', { name: /school fee receipt/i })).toBeDefined();
+    expect(screen.getByRole('button', { name: /download document/i })).toBeDefined();
   });
 
-  it('shows "View Marksheet" link when marksheetPhotoUrl is populated', () => {
-    render(
+  it('shows inline same-window preview for Marksheet when marksheetPhotoUrl is populated', () => {
+    const { container } = render(
       React.createElement(ExpensesAndApprovalGrid, {
         isReadOnly: true,
-        currentExpenses: { ...baseExpenses, feeReceiptPhotoUrl: undefined, marksheetPhotoUrl: 'https://drive.google.com/file/d/def456' },
+        currentExpenses: { ...baseExpenses, feeReceiptPhotoUrl: undefined, marksheetPhotoUrl: '/api/submissions/sub-1/asset?docType=marksheetPhoto' },
         requiredSupport: baseSupport,
         onCurrentExpenseChange: noop,
         onRequiredSupportChange: noop,
       })
     );
-    const link = screen.getByRole('link', { name: /open previous year marksheet document/i });
-    expect(link).toBeDefined();
-    expect(link.getAttribute('href')).toBe('https://drive.google.com/file/d/def456');
+    expect(container.querySelector('a[target="_blank"]')).toBeNull();
+    const viewBtn = screen.getByRole('button', { name: /view previous year marksheet document/i });
+    expect(viewBtn).toBeDefined();
   });
 
   it('shows "Not uploaded" for missing document when one document is uploaded', () => {
     render(
       React.createElement(ExpensesAndApprovalGrid, {
         isReadOnly: true,
-        currentExpenses: { ...baseExpenses, feeReceiptPhotoUrl: 'https://example.com/receipt.jpg', marksheetPhotoUrl: undefined },
+        currentExpenses: { ...baseExpenses, feeReceiptPhotoUrl: '/api/submissions/sub-1/asset?docType=feeReceiptPhoto', marksheetPhotoUrl: undefined },
         requiredSupport: baseSupport,
         onCurrentExpenseChange: noop,
         onRequiredSupportChange: noop,
@@ -82,7 +85,7 @@ describe('Issue #42 - ExpensesAndApprovalGrid read-only attachment display', () 
     );
     const notUploaded = screen.getByText('Not uploaded');
     expect(notUploaded).toBeDefined();
-    expect(screen.getByRole('link', { name: /open school fee receipt document/i })).toBeDefined();
+    expect(screen.getByRole('button', { name: /view school fee receipt document/i })).toBeDefined();
   });
 
   it('does not render document section when neither documents nor remarks exist in read-only mode', () => {

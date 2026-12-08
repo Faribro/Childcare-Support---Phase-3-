@@ -29,6 +29,7 @@ export interface LeadershipOtpFlowProps {
   initialEmail?: string;
   initialProfiles?: ApprovedLeaderProfile[];
   gateUnlocked?: boolean;
+  requireAccessGate?: boolean;
 }
 
 export interface CandidateAuthUser {
@@ -80,6 +81,8 @@ const DEV_SYNTHETIC_FIXTURES: ApprovedLeaderProfile[] = [
 const MOCK_SYNTHETIC_CODE = '123456';
 const VALID_AUTH_MODES = ['hybrid', 'email_only', 'password_only'] as const;
 const ADMIN_GATE_STORAGE_KEY = 'csc_admin_gate_token';
+const SPAM_CHECK_NOTICE =
+  "Can't find this email? Check your spam or junk folder and mark it Not spam.";
 
 function readAdminGateToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -107,6 +110,7 @@ export function LeadershipOtpFlow({
   initialEmail = '',
   initialProfiles,
   gateUnlocked = false,
+  requireAccessGate = false,
 }: LeadershipOtpFlowProps) {
   const { login } = useEvaluationAccess();
 
@@ -140,45 +144,102 @@ export function LeadershipOtpFlow({
   // Fallback shared password state (when feature is explicitly disabled)
   const [sharedPassword, setSharedPassword] = useState('');
   const [gateProfiles, setGateProfiles] = useState<ApprovedLeaderProfile[]>([]);
+  const shouldVerifyGate = (gateUnlocked || requireAccessGate) && !initialProfiles;
+  const [isCheckingGate, setIsCheckingGate] = useState<boolean>(shouldVerifyGate);
+  const [gateVerified, setGateVerified] = useState<boolean>(!requireAccessGate);
+  const [inlineGateCode, setInlineGateCode] = useState('');
+  const [inlineGateLoading, setInlineGateLoading] = useState(false);
+  const [inlineGateError, setInlineGateError] = useState<string | null>(null);
 
-  // Load allowlisted administrator directory ({ id, name, email }) when Staff Access gate unlocked
-  useEffect(() => {
-    if (!gateUnlocked || initialProfiles) return;
-    let cancelled = false;
-    const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
-    const storedGateToken = readAdminGateToken();
-    if (storedGateToken) {
-      headers['X-Admin-Gate'] = storedGateToken;
+  const loadGateDirectory = useCallback(async () => {
+    if (!(gateUnlocked || requireAccessGate) || initialProfiles) {
+      setIsCheckingGate(false);
+      return;
     }
-    fetch('/api/auth/leader/gate', {
-      credentials: 'same-origin',
-      headers,
-    })
-      .then(async (res) => {
-        if (res.status === 401) {
-          clearAdminGateToken();
-          return null;
-        }
-        if (!res.ok) return null;
-        return res.json().catch(() => null);
-      })
-      .then((json) => {
-        if (cancelled) return;
-        const list =
-          json?.status === 'success' && Array.isArray(json?.data?.leaders)
-            ? (json.data.leaders as ApprovedLeaderProfile[])
-            : [];
-        if (list.length > 0) {
-          setGateProfiles(list);
-        }
-      })
-      .catch(() => {
-        // Fail closed cleanly: manual email entry remains available
+    setIsCheckingGate(true);
+    try {
+      const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
+      const storedGateToken = readAdminGateToken();
+      if (storedGateToken) {
+        headers['X-Admin-Gate'] = storedGateToken;
+      }
+      const res = await fetch('/api/auth/leader/gate', {
+        credentials: 'same-origin',
+        headers,
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [gateUnlocked, initialProfiles]);
+      if (res.status === 401) {
+        clearAdminGateToken();
+        setGateProfiles([]);
+        setGateVerified(false);
+        return;
+      }
+      if (!res.ok) {
+        setGateVerified(!requireAccessGate);
+        return;
+      }
+      const json = await res.json().catch(() => null);
+      const list =
+        json?.status === 'success' && Array.isArray(json?.data?.leaders)
+          ? (json.data.leaders as ApprovedLeaderProfile[])
+          : [];
+      setGateVerified(true);
+      if (list.length > 0) {
+        setGateProfiles(list);
+      }
+    } catch {
+      if (requireAccessGate) {
+        setGateVerified(false);
+      }
+    } finally {
+      setIsCheckingGate(false);
+    }
+  }, [gateUnlocked, requireAccessGate, initialProfiles]);
+
+  // Load allowlisted administrator directory ({ id, name, email }) when Staff Access gate is unlocked
+  useEffect(() => {
+    void loadGateDirectory();
+  }, [loadGateDirectory]);
+
+  const handleInlineGateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = inlineGateCode.trim();
+    if (!cleaned) {
+      setInlineGateError('Please enter your 3-digit Administration Gate Code.');
+      return;
+    }
+    setInlineGateLoading(true);
+    setInlineGateError(null);
+    try {
+      const res = await fetch('/api/auth/staff-access/gate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: cleaned, channel: 'modal' }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.status !== 'success' || json?.mode !== 'administration') {
+        setInlineGateError(
+          json?.mode === 'state_team'
+            ? 'State Gate Codes must be used in State Team sign-in, not Administration.'
+            : json?.error || 'Invalid Administration Gate Code.'
+        );
+        return;
+      }
+      const returnedGateToken = json.data?.gateToken ?? json.gateToken;
+      if (typeof window !== 'undefined' && typeof returnedGateToken === 'string' && returnedGateToken) {
+        try {
+          window.sessionStorage.setItem(ADMIN_GATE_STORAGE_KEY, returnedGateToken);
+        } catch {}
+      }
+      setInlineGateCode('');
+      setGateVerified(true);
+      await loadGateDirectory();
+    } catch {
+      setInlineGateError('Network error verifying gate code. Please retry.');
+    } finally {
+      setInlineGateLoading(false);
+    }
+  };
 
   // Synthetic fixtures state (strictly dev/test gated)
   const isDevOrTest = process.env.NODE_ENV !== 'production';
@@ -188,7 +249,12 @@ export function LeadershipOtpFlow({
   const baseProfiles =
     initialProfiles ?? (gateProfiles.length > 0 ? gateProfiles : APPROVED_LEADERSHIP_PROFILES);
   const availableProfiles: ApprovedLeaderProfile[] = showSyntheticFixtures
-    ? [...baseProfiles, ...DEV_SYNTHETIC_FIXTURES]
+    ? [
+        ...baseProfiles,
+        ...DEV_SYNTHETIC_FIXTURES.filter(
+          (fixture) => !baseProfiles.some((p) => p.id === fixture.id)
+        ),
+      ]
     : baseProfiles;
 
   const [isMounted, setIsMounted] = useState(false);
@@ -550,9 +616,16 @@ export function LeadershipOtpFlow({
       if (hasEmail) payload.email = cleanEmail;
       if (hasLeader) payload.leaderId = selectedLeader?.id;
 
+      const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      const storedGateToken = readAdminGateToken();
+      if (storedGateToken) {
+        reqHeaders['X-Admin-Gate'] = storedGateToken;
+      }
+
       const res = await fetch('/api/auth/leader/request-code', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: reqHeaders,
         body: JSON.stringify(payload),
       });
 
@@ -570,7 +643,7 @@ export function LeadershipOtpFlow({
             typeof data?.retryAfterSeconds === 'number'
               ? data.retryAfterSeconds
               : parseInt(res.headers.get('Retry-After') || '60', 10);
-          setCooldownSeconds(retrySec);
+          setCooldownSeconds(Math.max(60, retrySec));
         }
         setErrorMessage(data?.message || 'Failed to dispatch verification code. Please try again.');
         setIsLoading(false);
@@ -762,9 +835,15 @@ export function LeadershipOtpFlow({
       }
 
       // Phase 1: verify-code mutation
+      const verifyHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      const storedVerifyGateToken = readAdminGateToken();
+      if (storedVerifyGateToken) {
+        verifyHeaders['X-Admin-Gate'] = storedVerifyGateToken;
+      }
       const res = await fetch('/api/auth/leader/verify-code', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: verifyHeaders,
         body: JSON.stringify(verifyPayload),
       });
 
@@ -954,6 +1033,73 @@ export function LeadershipOtpFlow({
           </button>
         </div>
       </div>
+    );
+  }
+
+  // Active Flow or Gate Prompt
+  if (requireAccessGate && isCheckingGate) {
+    return (
+      <div className="py-8 flex flex-col items-center justify-center space-y-3 text-slate-500">
+        <RefreshCw className="w-6 h-6 animate-spin text-teal-600" />
+        <p className="text-xs font-medium">Verifying Administration gate authorization…</p>
+      </div>
+    );
+  }
+
+  if (requireAccessGate && !gateVerified) {
+    return (
+      <form onSubmit={handleInlineGateSubmit} className="space-y-4">
+        <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-slate-700 leading-relaxed space-y-1.5">
+          <div className="flex items-center gap-1.5 font-bold text-teal-900">
+            <Lock className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+            <span>Administration Gate Required</span>
+          </div>
+          <p>
+            Enter the unified <strong>3-digit Administration Gate Code</strong> from your launch welcome email to unlock approved Administration sign-in (or enter the sequence on the field portal heart).
+          </p>
+        </div>
+
+        <div>
+          <label
+            htmlFor="admin-gate-code-input"
+            className="block text-xs font-semibold text-slate-700 mb-1.5"
+          >
+            Unified 3-Digit Administration Gate Code
+          </label>
+          <input
+            id="admin-gate-code-input"
+            type="password"
+            inputMode="numeric"
+            autoComplete="off"
+            value={inlineGateCode}
+            onChange={(e) => {
+              setInlineGateCode(e.target.value);
+              if (inlineGateError) setInlineGateError(null);
+            }}
+            placeholder="Enter 3-digit Administration Gate Code"
+            className="w-full px-3.5 py-2.5 text-sm font-mono tracking-wider bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 transition-all"
+          />
+        </div>
+
+        {inlineGateError && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{inlineGateError}</span>
+          </div>
+        )}
+
+        <CosmicSpaceButton
+          type="submit"
+          variant="nebula"
+          isLoading={inlineGateLoading}
+          rightIcon={<ArrowRight className="w-4 h-4 text-white" />}
+        >
+          {inlineGateLoading ? 'Validating Gate Code…' : 'Unlock Administration Sign-In'}
+        </CosmicSpaceButton>
+      </form>
     );
   }
 
@@ -1213,9 +1359,13 @@ export function LeadershipOtpFlow({
                 />
               </div>
               <p className="mt-1.5 text-[11px] text-slate-500">
-                Authorized Administration accounts receive a single-use 6-digit email OTP.
+                Authorized Administration accounts receive a single-use 6-digit email OTP. {SPAM_CHECK_NOTICE}
               </p>
             </div>
+          )}
+
+          {availableProfiles.length > 0 && (
+            <p className="text-[11px] text-slate-500">{SPAM_CHECK_NOTICE}</p>
           )}
 
           <CosmicSpaceButton
@@ -1295,9 +1445,13 @@ export function LeadershipOtpFlow({
               <Key className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
             </div>
             <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
-              Check your inbox for the single-use 6-digit verification code dispatched by Alliance India.
+              Check your inbox for the single-use 6-digit verification code dispatched by Alliance India. {SPAM_CHECK_NOTICE}
             </p>
           </div>
+
+          {availableProfiles.length > 0 && (
+            <p className="text-[11px] text-slate-500">{SPAM_CHECK_NOTICE}</p>
+          )}
 
           <CosmicSpaceButton
             type="submit"

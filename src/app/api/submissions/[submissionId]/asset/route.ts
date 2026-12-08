@@ -150,15 +150,12 @@ export async function POST(
       );
     }
 
-    // Enforce FIELD_USER own-record policy and non-wildcard state/district boundaries
-    if (scope.role === 'FIELD_USER' || !scope.allowedStates.includes('*') || !scope.allowedDistricts.includes('*')) {
-      const existing = await canonicalSubmissionAdapter.getSubmission(submissionId, 'supervisor');
-      if (
-      (scope.role === 'FIELD_USER' ||
-        !scope.allowedStates.includes('*') ||
-        !scope.allowedDistricts.includes('*')) &&
-      (existing.status !== 'success' || !existing.data)
-    ) {
+    // Enforce FIELD_USER own-record policy, STATE_REVIEWER approval locks, and non-wildcard state/district boundaries
+    if (scope.role === 'FIELD_USER' || scope.role === 'STATE_REVIEWER' || !scope.allowedStates.includes('*') || !scope.allowedDistricts.includes('*')) {
+      const existing = await canonicalSubmissionAdapter.getSubmission(submissionId, 'supervisor', {
+        includeRawStorageRefs: true,
+      });
+      if (existing.status !== 'success' || !existing.data) {
         return NextResponse.json(
           { status: 'error', code: 'NOT_FOUND', message: `Record ${submissionId} not found`, requestId },
           { status: 404, headers: ASSET_NO_STORE_HEADERS }
@@ -187,36 +184,58 @@ export async function POST(
           );
         }
 
-        if (scope.role === 'FIELD_USER') {
-          const isApproved = Boolean(
-            existing.data.isApproved === true ||
-            existing.data.approvedAllianceIndia === 'APPROVED' ||
-            existing.data.approvalStatus === 'APPROVED' ||
-            existing.data['67\nApproved Alliance India'] === 'APPROVED'
-          );
-          if (isApproved) {
-            // Field worker can upload outstanding banking documents (passbook / passbookPhoto),
-            // but cannot overwrite intake documents (childPhoto, aadhaarDoc, consent signature).
-            const isBankDoc = docType.toLowerCase().includes('passbook');
-            if (!isBankDoc) {
-              logSecurityEvent({
-                actor: scope.userId,
-                actorRole: scope.role,
-                eventType: 'ACCESS_DENIED',
-                outcome: 'DENY',
-                targetResource: submissionId,
-                details: 'Field worker attempted to upload intake document on a Leadership-approved record.',
-              });
-              return NextResponse.json(
-                {
-                  status: 'error',
-                  code: 'RECORD_LOCKED_APPROVED',
-                  message: 'This assessment has been approved by Leadership and intake documents are permanently locked. Post-approval bank passbook documents may still be uploaded.',
-                  requestId,
-                },
-                { status: 403, headers: ASSET_NO_STORE_HEADERS }
-              );
-            }
+        const isApproved = Boolean(
+          existing.data.isApproved === true ||
+          existing.data.approvedAllianceIndia === 'APPROVED' ||
+          existing.data.approvalStatus === 'APPROVED' ||
+          existing.data['67\nApproved Alliance India'] === 'APPROVED'
+        );
+
+        if (isApproved && scope.role === 'STATE_REVIEWER') {
+          const isBankDoc = docType.toLowerCase().includes('passbook');
+          if (!isBankDoc) {
+            logSecurityEvent({
+              actor: scope.userId,
+              actorRole: scope.role,
+              eventType: 'ACCESS_DENIED',
+              outcome: 'DENY',
+              targetResource: submissionId,
+              details: 'State reviewer attempted to upload or replace child/education document on a Leadership-approved record.',
+            });
+            return NextResponse.json(
+              {
+                status: 'error',
+                code: 'RECORD_LOCKED_APPROVED',
+                message: 'This assessment has been approved by Leadership. Only Administrator or Leadership users may upload or replace child or education documents after approval.',
+                requestId,
+              },
+              { status: 403, headers: ASSET_NO_STORE_HEADERS }
+            );
+          }
+        }
+
+        if (scope.role === 'FIELD_USER' && isApproved) {
+          // Field worker can upload outstanding banking documents (passbook / passbookPhoto),
+          // but cannot overwrite intake/child/education documents.
+          const isBankDoc = docType.toLowerCase().includes('passbook');
+          if (!isBankDoc) {
+            logSecurityEvent({
+              actor: scope.userId,
+              actorRole: scope.role,
+              eventType: 'ACCESS_DENIED',
+              outcome: 'DENY',
+              targetResource: submissionId,
+              details: 'Field worker attempted to upload child document on a Leadership-approved record.',
+            });
+            return NextResponse.json(
+              {
+                status: 'error',
+                code: 'RECORD_LOCKED_APPROVED',
+                message: 'This assessment has been approved by Leadership and supporting documents are permanently locked. Post-approval bank passbook documents may still be uploaded.',
+                requestId,
+              },
+              { status: 403, headers: ASSET_NO_STORE_HEADERS }
+            );
           }
         }
       }
@@ -244,19 +263,23 @@ export async function POST(
       );
     }
 
+    const safeAssetUrl = `/api/submissions/${encodeURIComponent(result.remoteSubmissionId || submissionId)}/asset?docType=${encodeURIComponent(result.docType || docType)}`;
     return NextResponse.json(
       {
         status: 'success',
         acknowledged: true,
         submissionId: result.remoteSubmissionId || submissionId,
         uniqueId: result.uniqueId || submissionId,
+        slotPrefix: result.docType || docType,
         docType: result.docType || docType,
-        cellFormula: result.cellFormula,
+        assetUrl: safeAssetUrl,
+        version: result.version || result.revisionNumber,
+        newRevision: result.version || result.revisionNumber,
         assetStatus: result.assetStatus || 'UPLOADED',
         updatedAt: result.updatedAt,
         requestId,
       },
-      { status: 200 }
+      { status: 200, headers: ASSET_NO_STORE_HEADERS }
     );
   } catch (err: any) {
     console.error('POST /api/submissions/[submissionId]/asset error:', err?.message || 'Unknown error');
@@ -306,10 +329,12 @@ export async function GET(
     );
   }
 
-  // Extract requested document type (case-insensitive canonical normalization)
+  // Extract requested document type and disposition mode
   const { searchParams } = new URL(req.url);
   const rawDocType = (searchParams.get('docType') || searchParams.get('type') || '').trim();
   const normalizedDocTypeLower = rawDocType.toLowerCase();
+  const downloadParam = (searchParams.get('download') || '').trim().toLowerCase();
+  const dispositionMode = downloadParam === '1' || downloadParam === 'true' ? 'attachment' : 'inline';
 
   type CanonicalAssetKey =
     | 'passbookPhoto'
@@ -427,8 +452,10 @@ export async function GET(
 
   const lookupFields = docTypeMap[canonicalKey];
 
-  // Retrieve raw record using caseworker role so internal attachment references are not stripped
-  const result = await canonicalSubmissionAdapter.getSubmission(submissionId, 'caseworker');
+  // Server-internal lookup for underlying storage ref (never exposed to browser)
+  const result = await canonicalSubmissionAdapter.getSubmission(submissionId, 'caseworker', {
+    includeRawStorageRefs: true,
+  });
   if (result.status === 'error' || !result.data) {
     return NextResponse.json(
       {
@@ -653,9 +680,10 @@ export async function GET(
       headers: {
         'Content-Type': 'image/svg+xml; charset=utf-8',
         'Content-Length': String(Buffer.byteLength(svgText, 'utf8')),
-        'Content-Disposition': `inline; filename="${rawDocType}.svg"`,
+        'Content-Disposition': `${dispositionMode}; filename="${rawDocType}.svg"`,
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'",
         ...ASSET_NO_STORE_HEADERS,
       },
     });
@@ -675,8 +703,9 @@ export async function GET(
         headers: {
           'Content-Type': mime,
           'Content-Length': String(buffer.length),
-          'Content-Disposition': `inline; filename="${rawDocType}.${ext}"`,
+          'Content-Disposition': `${dispositionMode}; filename="${rawDocType}.${ext}"`,
           'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'SAMEORIGIN',
           ...ASSET_NO_STORE_HEADERS,
         },
       });
@@ -694,8 +723,9 @@ export async function GET(
       headers: {
         'Content-Type': 'application/pdf',
         'Content-Length': String(buffer.length),
-        'Content-Disposition': `inline; filename="${rawDocType}.pdf"`,
+        'Content-Disposition': `${dispositionMode}; filename="${rawDocType}.pdf"`,
         'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
         ...ASSET_NO_STORE_HEADERS,
       },
     });
@@ -709,9 +739,10 @@ export async function GET(
       headers: {
         'Content-Type': 'image/svg+xml; charset=utf-8',
         'Content-Length': String(Buffer.byteLength(svgTrimmed, 'utf8')),
-        'Content-Disposition': `inline; filename="${rawDocType}.svg"`,
+        'Content-Disposition': `${dispositionMode}; filename="${rawDocType}.svg"`,
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'",
         ...ASSET_NO_STORE_HEADERS,
       },
     });
@@ -728,22 +759,24 @@ export async function GET(
       const fetchRes = await gcsService.fetchAttachment(targetRef);
 
       if (fetchRes.status === 'NOT_FOUND') {
+        console.warn(`[ASSET_GET] Storage object not found for ${submissionId}:${rawDocType}`);
         return NextResponse.json(
           {
             status: 'error',
             code: 'STORAGE_NOT_FOUND',
-            message: `Document preview unavailable: ${fetchRes.error || 'Object not found in GCS bucket.'}`,
+            message: 'Document preview unavailable: File not found in secure storage.',
           },
           { status: 404, headers: ASSET_NO_STORE_HEADERS }
         );
       }
 
       if (fetchRes.status !== 'SUCCESS' || !fetchRes.buffer) {
+        console.error(`[ASSET_GET] GCS retrieval failed for ${submissionId}:${rawDocType}: ${fetchRes.error || 'Unknown'}`);
         return NextResponse.json(
           {
             status: 'error',
             code: 'STORAGE_RETRIEVAL_FAILED',
-            message: `Document preview unavailable: ${fetchRes.error || 'Failed to retrieve object from GCS.'}`,
+            message: 'Document preview unavailable: Unable to retrieve file from secure storage.',
           },
           { status: 502, headers: ASSET_NO_STORE_HEADERS }
         );
@@ -757,17 +790,19 @@ export async function GET(
         headers: {
           'Content-Type': contentType,
           'Content-Length': String(fetchRes.buffer.length),
-          'Content-Disposition': `inline; filename="${rawDocType}.${ext}"`,
+          'Content-Disposition': `${dispositionMode}; filename="${rawDocType}.${ext}"`,
           'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'SAMEORIGIN',
           ...ASSET_NO_STORE_HEADERS,
         },
       });
     } catch (err: any) {
+      console.error(`[ASSET_GET] GCS exception for ${submissionId}:${rawDocType}:`, err?.message || err);
       return NextResponse.json(
         {
           status: 'error',
           code: 'STORAGE_RETRIEVAL_FAILED',
-          message: `Document preview unavailable: GCS retrieval error (${err?.message || err}).`,
+          message: 'Document preview unavailable: Secure storage retrieval failed.',
         },
         { status: 502, headers: ASSET_NO_STORE_HEADERS }
       );
@@ -837,18 +872,19 @@ export async function GET(
         headers: {
           'Content-Type': contentType,
           'Content-Length': String(bytes.length),
-          'Content-Disposition': `inline; filename="${rawDocType}.${ext}"`,
+          'Content-Disposition': `${dispositionMode}; filename="${rawDocType}.${ext}"`,
           'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'SAMEORIGIN',
           ...ASSET_NO_STORE_HEADERS,
         },
       });
     } catch (err: any) {
+      console.error(`[ASSET_GET] Object storage error for ${submissionId}:${rawDocType}:`, err?.message || 'Storage error');
       return NextResponse.json(
         {
           status: 'error',
           code: 'STORAGE_RETRIEVAL_FAILED',
-          message: `Document preview unavailable: Failed to retrieve object from private storage (${err?.message || 'Storage error'}).`,
-          prerequisite: 'Verify S3/Tigris bucket name and object key exist.',
+          message: 'Document preview unavailable: Failed to retrieve object from secure storage.',
         },
         { status: 502, headers: ASSET_NO_STORE_HEADERS }
       );
@@ -857,7 +893,7 @@ export async function GET(
 
   // 6. Handle HTTP/HTTPS URLs (e.g. from Google Drive or remote storage)
   if (targetRef.startsWith('http://') || targetRef.startsWith('https://')) {
-    return await fetchTrustedRemoteAsset(targetRef, rawDocType);
+    return await fetchTrustedRemoteAsset(targetRef, rawDocType, dispositionMode);
   }
 
   // 7. Unsupported / Missing document reference format
@@ -865,7 +901,7 @@ export async function GET(
     {
       status: 'error',
       code: 'DOCUMENT_UNAVAILABLE',
-      message: `Document preview unavailable: The attached document reference ("${targetRef.substring(0, 40)}") does not contain retrievable document bytes or a supported storage URL.`,
+      message: 'Document preview unavailable: The attached document reference does not contain retrievable document bytes.',
       prerequisite: 'A valid uploaded document (image or PDF) is required.',
     },
     { status: 404, headers: ASSET_NO_STORE_HEADERS }
@@ -967,7 +1003,8 @@ function normalizeRemoteAssetUrl(urlStr: string): string {
 
 async function fetchTrustedRemoteAsset(
   initialUrl: string,
-  rawDocType: string
+  rawDocType: string,
+  dispositionMode: 'inline' | 'attachment' = 'inline'
 ): Promise<Response> {
   let currentUrl = normalizeRemoteAssetUrl(initialUrl);
 
@@ -1130,8 +1167,9 @@ async function fetchTrustedRemoteAsset(
     const headers: Record<string, string> = {
       'Content-Type': cleanContentType,
       'Content-Length': String(buffer.length),
-      'Content-Disposition': `inline; filename="${rawDocType}.${matchedExt}"`,
+      'Content-Disposition': `${dispositionMode}; filename="${rawDocType}.${matchedExt}"`,
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'SAMEORIGIN',
       ...ASSET_NO_STORE_HEADERS,
     };
 
@@ -1162,6 +1200,124 @@ async function fetchTrustedRemoteAsset(
  * Replaces an existing document slot, increments record revision, and preserves
  * historical assets in the container revision folder as SUPERSEDED.
  */
+async function enforceAssetMutationPolicy(
+  req: NextRequest,
+  scope: Awaited<ReturnType<typeof resolveUserAccessScope>>,
+  submissionId: string,
+  targetDocType: string,
+  requestId: string,
+  actionLabel: 'document replacement' | 'document removal'
+): Promise<NextResponse | null> {
+  const isStateEvaluatorWithEdit = scope.role === 'STATE_REVIEWER' && scope.canEdit === true;
+  const isFieldWorker = scope.role === 'FIELD_USER';
+  const isLeadership = scope.role === 'LEADERSHIP';
+  const isAdmin = scope.role === 'ADMIN';
+
+  if (!isAdmin && !isLeadership && !isStateEvaluatorWithEdit && !isFieldWorker) {
+    logSecurityEvent({
+      actor: scope.userId,
+      actorRole: scope.role,
+      eventType: 'ACCESS_DENIED',
+      outcome: 'DENY',
+      targetResource: submissionId,
+      details: `Caller role '${scope.role}' forbidden to perform ${actionLabel}`,
+    });
+    return NextResponse.json(
+      {
+        status: 'error',
+        code: 'FORBIDDEN',
+        message: 'Asset modification is restricted to verified Administrator, Leadership, authorized in-state reviewers, or field workers.',
+        requestId,
+      },
+      { status: 403, headers: ASSET_NO_STORE_HEADERS }
+    );
+  }
+
+  if (scope.role === 'FIELD_USER' || scope.role === 'STATE_REVIEWER' || !scope.allowedStates.includes('*') || !scope.allowedDistricts.includes('*')) {
+    const existing = await canonicalSubmissionAdapter.getSubmission(submissionId, 'supervisor', {
+      includeRawStorageRefs: true,
+    });
+    if (existing.status !== 'success' || !existing.data) {
+      return NextResponse.json(
+        { status: 'error', code: 'NOT_FOUND', message: `Record ${submissionId} not found`, requestId },
+        { status: 404, headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+
+    const access = evaluateRecordAccess(scope, existing.data, actionLabel);
+    if (!access.allowed) {
+      logSecurityEvent({
+        actor: scope.userId,
+        actorRole: scope.role,
+        eventType: access.eventType || 'ACCESS_DENIED',
+        outcome: 'DENY',
+        targetResource: submissionId,
+        scope: `state=${access.recordState},district=${access.recordDistrict || ''}`,
+        details: access.details,
+      });
+      return NextResponse.json(
+        {
+          status: 'error',
+          code: access.code,
+          message: access.message,
+          requestId,
+        },
+        { status: access.statusCode || 403, headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+
+    const isApproved = Boolean(
+      existing.data.isApproved === true ||
+      existing.data.approvedAllianceIndia === 'APPROVED' ||
+      existing.data.approvalStatus === 'APPROVED' ||
+      existing.data['67\nApproved Alliance India'] === 'APPROVED'
+    );
+
+    const isBankDoc = targetDocType.toLowerCase().includes('passbook');
+    if (isApproved && scope.role === 'STATE_REVIEWER' && !isBankDoc) {
+      logSecurityEvent({
+        actor: scope.userId,
+        actorRole: scope.role,
+        eventType: 'ACCESS_DENIED',
+        outcome: 'DENY',
+        targetResource: submissionId,
+        details: `State reviewer attempted ${actionLabel} on child/education document of a Leadership-approved record.`,
+      });
+      return NextResponse.json(
+        {
+          status: 'error',
+          code: 'RECORD_LOCKED_APPROVED',
+          message: 'This assessment has been approved by Leadership. Only Administrator or Leadership users may modify child or education documents after approval.',
+          requestId,
+        },
+        { status: 403, headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+
+    if (scope.role === 'FIELD_USER' && isApproved && !isBankDoc) {
+      logSecurityEvent({
+        actor: scope.userId,
+        actorRole: scope.role,
+        eventType: 'ACCESS_DENIED',
+        outcome: 'DENY',
+        targetResource: submissionId,
+        details: `Field worker attempted ${actionLabel} on child document of a Leadership-approved record.`,
+      });
+      return NextResponse.json(
+        {
+          status: 'error',
+          code: 'RECORD_LOCKED_APPROVED',
+          message: 'This assessment has been approved by Leadership and supporting documents are permanently locked. Post-approval bank passbook documents may still be updated.',
+          requestId,
+        },
+        { status: 403, headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+  }
+
+  return null;
+}
+
 export async function PUT(
   req: NextRequest,
   { params }: { params: { submissionId: string } }
@@ -1215,31 +1371,6 @@ export async function PUT(
           requestId,
         },
         { status: 401, headers: ASSET_NO_STORE_HEADERS }
-      );
-    }
-
-    const isStateEvaluatorWithEdit = scope.role === 'STATE_REVIEWER' && scope.canEdit === true;
-    const isFieldWorker = scope.role === 'FIELD_USER';
-    const isLeadership = scope.role === 'LEADERSHIP';
-    const isAdmin = scope.role === 'ADMIN';
-
-    if (!isAdmin && !isLeadership && !isStateEvaluatorWithEdit && !isFieldWorker) {
-      logSecurityEvent({
-        actor: scope.userId,
-        actorRole: scope.role,
-        eventType: 'ACCESS_DENIED',
-        outcome: 'DENY',
-        targetResource: submissionId,
-        details: `Caller role '${scope.role}' forbidden to replace assets`,
-      });
-      return NextResponse.json(
-        {
-          status: 'error',
-          code: 'FORBIDDEN',
-          message: 'Asset replacement is restricted to verified Administrator, Leadership, authorized in-state reviewers, or field caseworkers.',
-          requestId,
-        },
-        { status: 403, headers: ASSET_NO_STORE_HEADERS }
       );
     }
 
@@ -1301,76 +1432,16 @@ export async function PUT(
       }
     }
 
-    // Enforce FIELD_USER own-record policy and non-wildcard state/district boundaries
-    if (scope.role === 'FIELD_USER' || !scope.allowedStates.includes('*') || !scope.allowedDistricts.includes('*')) {
-      const existing = await canonicalSubmissionAdapter.getSubmission(submissionId, 'supervisor');
-      if (
-      (scope.role === 'FIELD_USER' ||
-        !scope.allowedStates.includes('*') ||
-        !scope.allowedDistricts.includes('*')) &&
-      (existing.status !== 'success' || !existing.data)
-    ) {
-        return NextResponse.json(
-          { status: 'error', code: 'NOT_FOUND', message: `Record ${submissionId} not found`, requestId },
-          { status: 404, headers: ASSET_NO_STORE_HEADERS }
-        );
-      }
-      if (existing.status === 'success' && existing.data) {
-        const access = evaluateRecordAccess(scope, existing.data, 'document replacement');
-        if (!access.allowed) {
-          logSecurityEvent({
-            actor: scope.userId,
-            actorRole: scope.role,
-            eventType: access.eventType || 'ACCESS_DENIED',
-            outcome: 'DENY',
-            targetResource: submissionId,
-            scope: `state=${access.recordState},district=${access.recordDistrict || ''}`,
-            details: access.details,
-          });
-          return NextResponse.json(
-            {
-              status: 'error',
-              code: access.code,
-              message: access.message,
-              requestId,
-            },
-            { status: access.statusCode || 403, headers: ASSET_NO_STORE_HEADERS }
-          );
-        }
-
-        if (scope.role === 'FIELD_USER') {
-          const isApproved = Boolean(
-            existing.data.isApproved === true ||
-            existing.data.approvedAllianceIndia === 'APPROVED' ||
-            existing.data.approvalStatus === 'APPROVED' ||
-            existing.data['67\nApproved Alliance India'] === 'APPROVED'
-          );
-          if (isApproved) {
-            // Field worker can replace outstanding banking documents (passbook / passbookPhoto),
-            // but cannot overwrite intake documents (childPhoto, aadhaarDoc, consent signature).
-            const isBankDoc = targetDocType.toLowerCase().includes('passbook');
-            if (!isBankDoc) {
-              logSecurityEvent({
-                actor: scope.userId,
-                actorRole: scope.role,
-                eventType: 'ACCESS_DENIED',
-                outcome: 'DENY',
-                targetResource: submissionId,
-                details: 'Field worker attempted to replace intake document on a Leadership-approved record.',
-              });
-              return NextResponse.json(
-                {
-                  status: 'error',
-                  code: 'RECORD_LOCKED_APPROVED',
-                  message: 'This assessment has been approved by Leadership and intake documents are permanently locked against replacement. Post-approval bank passbook documents may still be replaced.',
-                  requestId,
-                },
-                { status: 403, headers: ASSET_NO_STORE_HEADERS }
-              );
-            }
-          }
-        }
-      }
+    const accessDenial = await enforceAssetMutationPolicy(
+      req,
+      scope,
+      submissionId,
+      targetDocType,
+      requestId,
+      'document replacement'
+    );
+    if (accessDenial) {
+      return accessDenial;
     }
 
     const result = await canonicalSubmissionAdapter.replaceAsset({
@@ -1381,6 +1452,8 @@ export async function PUT(
       expectedCurrentCellStateHash: expectedCurrentCellStateHash ? expectedCurrentCellStateHash.trim() : undefined,
       requestId,
       simulatePointerMismatch: !!simulatePointerMismatch,
+      actorId: scope.userId,
+      actorRole: scope.role,
     });
 
     if (result.status === 'error' || result.status === 'conflict') {
@@ -1395,6 +1468,16 @@ export async function PUT(
       );
     }
 
+    logSecurityEvent({
+      actor: scope.userId,
+      actorRole: scope.role,
+      eventType: 'DOCUMENT_REPLACED',
+      outcome: 'ALLOW',
+      targetResource: `${submissionId}:${result.docType || targetDocType}`,
+      details: `Replaced document slot ${result.docType || targetDocType} -> revision ${result.version || result.revisionNumber || targetRevision + 1}`,
+    });
+
+    const safeAssetUrl = `/api/submissions/${encodeURIComponent(result.remoteSubmissionId || submissionId)}/asset?docType=${encodeURIComponent(result.docType || targetDocType)}`;
     return NextResponse.json(
       {
         status: 'success',
@@ -1403,9 +1486,10 @@ export async function PUT(
         uniqueId: result.uniqueId || submissionId,
         slotPrefix: result.docType || targetDocType,
         docType: result.docType || targetDocType,
-        cellFormula: result.cellFormula,
+        assetUrl: safeAssetUrl,
         newFileId: (result as any).newFileId,
         previousFileId: (result as any).previousFileId,
+        version: result.version || result.revisionNumber,
         newRevision: result.version || result.revisionNumber,
         revisionNumber: result.version || result.revisionNumber,
         oldAssetStatus: (result as any).oldAssetStatus || 'SUPERSEDED',
@@ -1416,6 +1500,126 @@ export async function PUT(
     );
   } catch (err: any) {
     console.error('PUT /api/submissions/[submissionId]/asset error:', err?.message || 'Unknown error');
+    return NextResponse.json(
+      { status: 'error', code: 'INTERNAL_ERROR', message: 'Internal server error', requestId },
+      { status: 500, headers: ASSET_NO_STORE_HEADERS }
+    );
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: { submissionId: string } }
+) {
+  const requestId = `req-asset-del-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
+
+  try {
+    const scope = await resolveUserAccessScope(req);
+    const submissionId = params.submissionId;
+    if (!submissionId) {
+      return NextResponse.json(
+        { status: 'error', code: 'INVALID_ID', message: 'Missing submissionId parameter' },
+        { status: 400, headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+
+    if (!scope.isVerified) {
+      logSecurityEvent({
+        actor: scope.userId,
+        actorRole: scope.role,
+        eventType: 'ACCESS_DENIED',
+        outcome: 'DENY',
+        targetResource: submissionId,
+        details: 'Unverified caller denied on DELETE /api/submissions/[submissionId]/asset',
+      });
+      return NextResponse.json(
+        {
+          status: 'error',
+          code: 'UNAUTHORIZED',
+          message: 'Authentication required to remove submission documents.',
+          requestId,
+        },
+        { status: 401, headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+
+    const url = new URL(req.url);
+    const body = await req.json().catch(() => ({} as any));
+    const targetDocType = url.searchParams.get('docType') || body?.docType || body?.slotPrefix || '';
+    if (!targetDocType || typeof targetDocType !== 'string') {
+      return NextResponse.json(
+        { status: 'error', code: 'VALIDATION_ERROR', message: 'Missing required parameter: docType' },
+        { status: 400, headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+
+    const rawRev = body?.expectedRevision ?? body?.expectedVersion ?? url.searchParams.get('expectedRevision');
+    const targetRevision =
+      rawRev !== undefined && rawRev !== null && rawRev !== '' && Number.isInteger(Number(rawRev)) && Number(rawRev) >= 1
+        ? Number(rawRev)
+        : undefined;
+
+    const accessDenial = await enforceAssetMutationPolicy(
+      req,
+      scope,
+      submissionId,
+      targetDocType,
+      requestId,
+      'document removal'
+    );
+    if (accessDenial) {
+      return accessDenial;
+    }
+
+    const result = await canonicalSubmissionAdapter.deleteAsset({
+      submissionId,
+      docType: targetDocType,
+      expectedRevision: targetRevision,
+      actorId: scope.userId,
+      actorRole: scope.role,
+      reason: typeof body?.reason === 'string' ? body.reason : undefined,
+      requestId,
+    });
+
+    if (result.status === 'error' || result.status === 'conflict') {
+      return NextResponse.json(
+        {
+          status: result.status,
+          code: result.code || (result.status === 'conflict' ? 'OCC_CONFLICT' : 'UPSTREAM_FAILURE'),
+          message: result.message || 'Failed to remove document',
+          requestId,
+        },
+        { status: result.statusCode || (result.status === 'conflict' ? 409 : 500), headers: ASSET_NO_STORE_HEADERS }
+      );
+    }
+
+    logSecurityEvent({
+      actor: scope.userId,
+      actorRole: scope.role,
+      eventType: 'DOCUMENT_REMOVED',
+      outcome: 'ALLOW',
+      targetResource: `${submissionId}:${result.docType || targetDocType}`,
+      details: `Removed active reference from document slot ${result.docType || targetDocType} (previous object preserved in archive) -> revision ${result.version || result.revisionNumber}`,
+    });
+
+    return NextResponse.json(
+      {
+        status: 'success',
+        acknowledged: true,
+        removed: true,
+        submissionId: result.remoteSubmissionId || submissionId,
+        uniqueId: result.uniqueId || submissionId,
+        docType: result.docType || targetDocType,
+        version: result.version || result.revisionNumber,
+        newRevision: result.version || result.revisionNumber,
+        revisionNumber: result.version || result.revisionNumber,
+        updatedAt: result.updatedAt,
+        requestId,
+      },
+      { status: 200, headers: ASSET_NO_STORE_HEADERS }
+    );
+  } catch (err: any) {
+    console.error('DELETE /api/submissions/[submissionId]/asset error:', err?.message || 'Unknown error');
     return NextResponse.json(
       { status: 'error', code: 'INTERNAL_ERROR', message: 'Internal server error', requestId },
       { status: 500, headers: ASSET_NO_STORE_HEADERS }

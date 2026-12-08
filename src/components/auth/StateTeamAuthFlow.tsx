@@ -13,6 +13,8 @@ import {
   MapPin,
   Send,
   Lock,
+  Eye,
+  EyeOff,
   KeyRound,
   RefreshCw,
 } from 'lucide-react';
@@ -21,12 +23,56 @@ import { setEvaluationUnlocked, EvaluationUser } from '@/lib/auth/evaluationAcce
 import { platformRegistry } from '@/lib/platform/platformRegistry';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
 
+const STATE_GATE_STORAGE_KEY = 'csc_state_gate_token';
+const SPAM_CHECK_NOTICE =
+  "Can't find this email? Check your spam or junk folder and mark it Not spam.";
+
+function createClientRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `st-req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readStoredStateGateToken(explicitToken?: string | null): string | null {
+  if (explicitToken && explicitToken.trim()) {
+    return explicitToken.trim();
+  }
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const stored = window.sessionStorage.getItem(STATE_GATE_STORAGE_KEY);
+    return stored && stored.trim() ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildStateGateHeaders(explicitToken?: string | null): Record<string, string> {
+  const token = readStoredStateGateToken(explicitToken);
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { 'X-State-Gate': token } : {}),
+  };
+}
+
+function clearStoredStateGateToken(): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.sessionStorage.removeItem(STATE_GATE_STORAGE_KEY);
+  } catch {}
+}
+
 export interface StateTeamAuthFlowProps {
   onSuccess?: () => void;
   onCancel?: () => void;
   onSwitchToPassword?: () => void;
   lockedState?: string;
   lockedStateCode?: string;
+  stateGateToken?: string | null;
   initialSubTab?: 'signin' | 'register';
 }
 
@@ -36,10 +82,15 @@ export function StateTeamAuthFlow({
   onSwitchToPassword,
   lockedState,
   lockedStateCode,
+  stateGateToken,
   initialSubTab = 'signin',
 }: StateTeamAuthFlowProps) {
   const router = useRouter();
   const [subTab, setSubTab] = useState<'signin' | 'register' | 'otp_signin'>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [step, setStep] = useState<'details' | 'otp' | 'ready'>('details');
 
   // Registration & Login Fields
@@ -57,9 +108,12 @@ export function StateTeamAuthFlow({
   const [organization, setOrganization] = useState('');
   const [invitationCode, setInvitationCode] = useState('');
   const [showPasswordFallback, setShowPasswordFallback] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   // OTP Field
   const [otp, setOtp] = useState('');
+  const [otpMode, setOtpMode] = useState<'signin' | 'register'>('signin');
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   // Active Team Session & Invitation issuance
   const [teamRegistration, setTeamRegistration] = useState<any>(null);
@@ -70,10 +124,18 @@ export function StateTeamAuthFlow({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [duplicateEmail, setDuplicateEmail] = useState<string | null>(null);
+  const [suggestSignupEmail, setSuggestSignupEmail] = useState<string | null>(null);
 
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const otpInputRef = useRef<HTMLInputElement>(null);
+  const isSubmittingRef = useRef(false);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setTimeout(() => setResendCooldown((prev) => Math.max(0, prev - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [resendCooldown]);
 
   useEffect(() => {
     try {
@@ -94,6 +156,12 @@ export function StateTeamAuthFlow({
     }
   }, [subTab, step]);
 
+  useEffect(() => {
+    if (step === 'ready' && teamRegistration?.status === 'APPROVED') {
+      clearStoredStateGateToken();
+    }
+  }, [step, teamRegistration?.status]);
+
   // Handler: Password-based sign in
   const handlePasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,17 +181,19 @@ export function StateTeamAuthFlow({
     try {
       const res = await fetch(platformRegistry.resolveUrl('/api/auth/login'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: buildStateGateHeaders(stateGateToken),
         body: JSON.stringify({
           accessIdentifier: workEmail.trim(),
           password: password.trim(),
+          ...(lockedState ? { expectedState: lockedState } : {}),
         }),
       });
 
       const data = await res.json();
 
       if (!res.ok || data.status === 'error') {
-        setErrorMessage(data.message || 'Invalid email address or evaluation password.');
+        setErrorMessage(data.message || 'Invalid email address or password.');
         setIsLoading(false);
         return;
       }
@@ -160,8 +230,9 @@ export function StateTeamAuthFlow({
   };
 
   // Step 1 (Mode A): Sign in with email OTP (for already-approved State Team accounts)
-  const handleLoginOtpRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleLoginOtpRequest = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isSubmittingRef.current) return;
     if (!workEmail.trim() || !workEmail.includes('@')) {
       setErrorMessage('Please enter your registered work email address.');
       return;
@@ -171,35 +242,54 @@ export function StateTeamAuthFlow({
       localStorage.setItem('last_state_coordinator_email', workEmail.trim());
     } catch {}
 
+    isSubmittingRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     setSuccessMessage(null);
+    setSuggestSignupEmail(null);
 
     try {
       const res = await fetch(platformRegistry.resolveUrl('/api/auth/state-team/login-otp/request'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workEmail: workEmail.trim() }),
+        credentials: 'same-origin',
+        headers: buildStateGateHeaders(stateGateToken),
+        body: JSON.stringify({
+          workEmail: workEmail.trim(),
+          requestId: createClientRequestId(),
+          ...(lockedState ? { expectedState: lockedState } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok || data.status === 'error') {
-        setErrorMessage(data.error || 'Unable to send sign-in OTP. Ensure your request has been approved by Administration.');
+        const errMsg =
+          data.error || 'Unable to send sign-in OTP. Ensure your request has been approved by Administration.';
+        if (res.status === 403 && /No approved State Team account found/i.test(errMsg)) {
+          setSuggestSignupEmail(workEmail.trim());
+        }
+        if (res.status === 429 && typeof data.retryAfterSeconds === 'number') {
+          setResendCooldown(Math.max(60, data.retryAfterSeconds));
+        }
+        setErrorMessage(errMsg);
         setIsLoading(false);
         return;
       }
 
+      setOtpMode('signin');
+      setResendCooldown(60);
       setSuccessMessage(data.message || 'Sign-in OTP sent to your registered email.');
       setStep('otp');
     } catch {
       setErrorMessage('Network or server error sending sign-in code.');
     } finally {
+      isSubmittingRef.current = false;
       setIsLoading(false);
     }
   };
 
   // Step 1 (Mode B): Request State Team access / redeem email-bound invitation
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isSubmittingRef.current) return;
     if (!workEmail.trim()) {
       setErrorMessage('Please enter your email address.');
       return;
@@ -213,20 +303,25 @@ export function StateTeamAuthFlow({
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     setSuccessMessage(null);
 
     try {
+      const effectiveRequestedState = (lockedState || requestedState).trim();
       const res = await fetch(platformRegistry.resolveUrl('/api/auth/state-team/register'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: buildStateGateHeaders(stateGateToken),
         body: JSON.stringify({
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           workEmail: workEmail.trim(),
-          requestedState: requestedState.trim(),
+          requestedState: effectiveRequestedState,
           organization: organization.trim(),
+          requestId: createClientRequestId(),
+          ...(lockedState ? { expectedState: lockedState } : {}),
           ...(invitationCode.trim() ? { invitationCode: invitationCode.trim() } : {}),
         }),
       });
@@ -242,18 +337,33 @@ export function StateTeamAuthFlow({
           setDuplicateEmail(workEmail.trim());
           setErrorMessage(null);
         } else {
+          if (res.status === 429 && typeof data.retryAfterSeconds === 'number') {
+            setResendCooldown(Math.max(60, data.retryAfterSeconds));
+          }
           setErrorMessage(data.error || 'Failed to send verification code. Please check your details.');
         }
         setIsLoading(false);
         return;
       }
 
+      setOtpMode('register');
+      setResendCooldown(60);
       setSuccessMessage(data.message || 'Verification code sent to your email.');
       setStep('otp');
     } catch {
       setErrorMessage('Network or server error sending code. Please try again.');
     } finally {
+      isSubmittingRef.current = false;
       setIsLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || isSubmittingRef.current) return;
+    if (otpMode === 'register') {
+      await handleSendOtp();
+    } else {
+      await handleLoginOtpRequest();
     }
   };
 
@@ -272,10 +382,12 @@ export function StateTeamAuthFlow({
     try {
       const res = await fetch(platformRegistry.resolveUrl('/api/auth/state-team/verify-otp'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: buildStateGateHeaders(stateGateToken),
         body: JSON.stringify({
           email: workEmail.trim(),
           otp: otp.trim(),
+          ...(lockedState ? { expectedState: lockedState } : {}),
         }),
       });
 
@@ -302,6 +414,7 @@ export function StateTeamAuthFlow({
           canEdit: session.canEdit ?? true,
         };
         setEvaluationUnlocked(true, authedUser);
+        clearStoredStateGateToken();
         setSuccessMessage('Email verified successfully! Redirecting to state dashboard…');
         setTimeout(() => {
           onSuccess?.();
@@ -385,10 +498,27 @@ export function StateTeamAuthFlow({
       {errorMessage && (
         <div
           role="alert"
-          className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2.5 animate-in fade-in"
+          className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2.5 animate-in fade-in"
         >
-          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-          <div className="flex-1 leading-relaxed">{errorMessage}</div>
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="flex-1 leading-relaxed">{errorMessage}</div>
+          </div>
+          {suggestSignupEmail && (
+            <button
+              type="button"
+              onClick={() => {
+                setWorkEmail(suggestSignupEmail);
+                setSubTab('register');
+                setSuggestSignupEmail(null);
+                setErrorMessage(null);
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-semibold text-xs cursor-pointer transition-colors"
+            >
+              <span>First-time user? Open Sign Up / Request access</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -428,6 +558,7 @@ export function StateTeamAuthFlow({
             aria-selected={subTab === 'register'}
             onClick={() => {
               setSubTab('register');
+              setSuggestSignupEmail(null);
               setErrorMessage(null);
             }}
             className={`py-1.5 px-3 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
@@ -437,166 +568,219 @@ export function StateTeamAuthFlow({
             }`}
           >
             <Shield className="w-3.5 h-3.5" />
-            Request access
+            Sign Up / Request access
           </button>
         </div>
       )}
 
-      {/* Mode A: Approved Coordinator Sign In (Email OTP default + Password disclosure) */}
-      {step === 'details' && subTab === 'signin' && !showPasswordFallback && (
-        <form onSubmit={handleLoginOtpRequest} className="space-y-3.5">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-            {lockedState
-              ? `Enter your approved ${lockedState} State Team work email to receive a one-time 6-digit verification code.`
-              : 'Enter your approved State Team work email to receive a one-time 6-digit verification code.'}
-          </div>
-
-          <div>
-            <label htmlFor="st-login-email" className="block text-xs font-semibold text-slate-700 mb-1">
-              Official Email Address
-            </label>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
-              <input
-                ref={emailInputRef}
-                id="st-login-email"
-                type="email"
-                autoComplete="email"
-                required
-                value={workEmail}
-                onChange={(e) => setWorkEmail(e.target.value)}
-                placeholder="coordinator@allianceindia.org"
-                className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 transition-all"
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 flex flex-col gap-2">
-            <CosmicSpaceButton
-              type="submit"
-              variant="nebula"
-              disabled={isLoading}
-              isLoading={isLoading}
-              rightIcon={<Send className="w-4 h-4 text-white" />}
-            >
-              Sign in with email OTP
-            </CosmicSpaceButton>
-
-            <div className="flex items-center justify-between text-[11px] pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setSubTab('register');
-                  setErrorMessage(null);
-                }}
-                className="text-slate-500 hover:text-slate-800 underline cursor-pointer"
-              >
-                Need access? Request access
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPasswordFallback(true);
-                  setErrorMessage(null);
-                }}
-                className="text-slate-500 hover:text-slate-800 underline cursor-pointer"
-              >
-                Use password instead
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
-
-      {/* Mode A Fallback: Legacy Password Sign-In */}
-      {step === 'details' && subTab === 'signin' && showPasswordFallback && (
-        <form onSubmit={handlePasswordSignIn} className="space-y-3.5">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-            Sign in with an Administration-issued staff password, or switch back to Email OTP.
-          </div>
-
-          <div>
-            <label htmlFor="st-login-email" className="block text-xs font-semibold text-slate-700 mb-1">
-              Official Email Address
-            </label>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
-              <input
-                ref={emailInputRef}
-                id="st-login-email"
-                type="email"
-                autoComplete="email"
-                required
-                value={workEmail}
-                onChange={(e) => setWorkEmail(e.target.value)}
-                placeholder="coordinator@allianceindia.org"
-                className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 transition-all"
-              />
-            </div>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="st-login-password" className="block text-xs font-semibold text-slate-700">
-                Staff Password
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPasswordFallback(false);
-                  setErrorMessage(null);
-                }}
-                className="text-[11px] text-teal-700 hover:text-teal-900 font-medium transition-colors cursor-pointer"
-              >
-                Sign in with email OTP
-              </button>
-            </div>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
-              <input
-                ref={passwordInputRef}
-                id="st-login-password"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your staff password"
-                className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 transition-all font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 flex flex-col gap-2">
-            <CosmicSpaceButton
-              type="submit"
-              variant="nebula"
-              disabled={isLoading}
-              isLoading={isLoading}
-              leftIcon={<Lock className="w-4 h-4 text-white" />}
-            >
-              Sign In with Password
-            </CosmicSpaceButton>
-
+      {/* Mode A: Approved Coordinator Sign In (Visible choice: Email OTP or All-Time Password CSC-...) */}
+      {step === 'details' && subTab === 'signin' && (
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-xl gap-1 border border-slate-200/70" role="group" aria-label="Sign-in method">
             <button
               type="button"
               onClick={() => {
-                setSubTab('register');
+                setShowPasswordFallback(false);
                 setErrorMessage(null);
               }}
-              className="text-xs text-slate-500 hover:text-slate-800 py-1 transition-colors underline cursor-pointer text-center"
+              aria-pressed={!showPasswordFallback}
+              className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                !showPasswordFallback
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              First time here? Request access
+              <Mail className="w-3.5 h-3.5" />
+              <span>Email OTP</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPasswordFallback(true);
+                setErrorMessage(null);
+                setTimeout(() => passwordInputRef.current?.focus(), 40);
+              }}
+              aria-pressed={showPasswordFallback}
+              className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                showPasswordFallback
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Password (CSC-...)</span>
             </button>
           </div>
-        </form>
+
+          {!showPasswordFallback ? (
+            <form onSubmit={handleLoginOtpRequest} className="space-y-3.5">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
+                <p>
+                  {lockedState
+                    ? `Enter your approved ${lockedState} State Team work email to receive a one-time 6-digit verification code.`
+                    : 'Enter your approved State Team work email to receive a one-time 6-digit verification code.'}
+                </p>
+                <p className="text-[11px] text-slate-500">{SPAM_CHECK_NOTICE}</p>
+              </div>
+
+              <div>
+                <label htmlFor="st-login-email" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Official Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                  <input
+                    ref={emailInputRef}
+                    id="st-login-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={workEmail}
+                    onChange={(e) => setWorkEmail(e.target.value)}
+                    placeholder="coordinator@allianceindia.org"
+                    className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 transition-all"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 flex flex-col gap-2">
+                <CosmicSpaceButton
+                  type="submit"
+                  variant="nebula"
+                  disabled={isLoading}
+                  isLoading={isLoading}
+                  rightIcon={<Send className="w-4 h-4 text-white" />}
+                >
+                  Sign in with email OTP
+                </CosmicSpaceButton>
+
+                <div className="flex items-center justify-between text-[11px] pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubTab('register');
+                      setErrorMessage(null);
+                    }}
+                    className="text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                  >
+                    Need access? Request access
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPasswordFallback(true);
+                      setErrorMessage(null);
+                      setTimeout(() => passwordInputRef.current?.focus(), 40);
+                    }}
+                    className="text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                  >
+                    Use all-time password instead
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handlePasswordSignIn} className="space-y-3.5">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                Sign in with your approved email and the permanent{' '}
+                <strong className="font-mono text-slate-800">CSC-...</strong> all-time login password sent in your approval email, or switch to Email OTP.
+              </div>
+
+              <div>
+                <label htmlFor="st-login-email" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Official Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                  <input
+                    ref={emailInputRef}
+                    id="st-login-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={workEmail}
+                    onChange={(e) => setWorkEmail(e.target.value)}
+                    placeholder="coordinator@allianceindia.org"
+                    className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 transition-all"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="st-login-password" className="block text-xs font-semibold text-slate-700">
+                    All-Time Login Password (CSC-...)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPasswordFallback(false);
+                      setErrorMessage(null);
+                    }}
+                    className="text-[11px] text-teal-700 hover:text-teal-900 font-medium transition-colors cursor-pointer"
+                  >
+                    Sign in with email OTP
+                  </button>
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                  <input
+                    ref={passwordInputRef}
+                    id="st-login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="CSC-XXXX-XXXX"
+                    className="w-full pl-9 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 transition-all font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-2.5 p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-2 flex flex-col gap-2">
+                <CosmicSpaceButton
+                  type="submit"
+                  variant="nebula"
+                  disabled={isLoading}
+                  isLoading={isLoading}
+                  leftIcon={<Lock className="w-4 h-4 text-white" />}
+                >
+                  Sign In with Password
+                </CosmicSpaceButton>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubTab('register');
+                    setErrorMessage(null);
+                  }}
+                  className="text-xs text-slate-500 hover:text-slate-800 py-1 transition-colors underline cursor-pointer text-center"
+                >
+                  First time here? Request access
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
 
       {/* Mode B: Request Access / Invitation Redemption */}
       {step === 'details' && subTab === 'register' && (
         <form onSubmit={handleSendOtp} className="space-y-3.5">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-            Verify your work email to request State Team access. Without an Administration invitation code, access activates only after Administration approval.
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
+            <p>
+              Verify your work email to request State Team access. Without an Administration invitation code, access activates only after Administration approval.
+            </p>
+            <p className="text-[11px] text-slate-500">{SPAM_CHECK_NOTICE}</p>
           </div>
 
           <div>
@@ -744,17 +928,34 @@ export function StateTeamAuthFlow({
       {/* Step 2: Enter OTP */}
       {step === 'otp' && (
         <form onSubmit={handleVerifyOtp} className="space-y-4">
-          <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 space-y-1">
+          <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 space-y-1.5">
             <p className="font-semibold">Verification Code Sent</p>
             <p className="text-[11px] text-teal-800">
               Please enter the 6-digit code sent to <span className="font-mono font-bold">{workEmail}</span>.
             </p>
+            <p className="text-[11px] text-teal-800">{SPAM_CHECK_NOTICE}</p>
           </div>
 
           <div>
-            <label htmlFor="st-otp" className="block text-xs font-semibold text-slate-700 mb-1.5">
-              6-Digit Code
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label htmlFor="st-otp" className="block text-xs font-semibold text-slate-700">
+                6-Digit Code
+              </label>
+              {resendCooldown > 0 ? (
+                <span className="text-[11px] text-slate-500 font-medium">
+                  Resend in {resendCooldown}s
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleResendOtp}
+                  disabled={isLoading}
+                  className="text-[11px] text-teal-700 hover:underline font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Resend code
+                </button>
+              )}
+            </div>
             <input
               ref={otpInputRef}
               id="st-otp"
@@ -822,7 +1023,7 @@ export function StateTeamAuthFlow({
                   <span>Field Team Invitation Code</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Share your team invitation code privately with authorized caseworkers in {teamRegistration?.assignedState || requestedState} so they can onboard onto the survey portal.
+                  Share your team invitation code privately with authorized field workers in {teamRegistration?.assignedState || requestedState} so they can onboard onto the survey portal.
                 </p>
 
                 {invitationStatusMessage && (
@@ -864,7 +1065,7 @@ export function StateTeamAuthFlow({
                   Your work email (<span className="font-mono font-semibold">{workEmail}</span>) is verified.
                 </p>
                 <p>
-                  Your access request for <strong>{requestedState}</strong> awaits explicit Administration approval. You can sign in using Email OTP once approved.
+                  Your access request for <strong>{requestedState}</strong> awaits explicit Administration approval. Once approved, you can sign in using the All-Time Login Password (CSC-...) from your approval email or via Email OTP.
                 </p>
               </div>
             </div>

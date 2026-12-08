@@ -16,6 +16,7 @@ import { classifyVLCategory } from '../clinical/nutritionCalculations';
 
 import { MockSheetStore } from './mockSheetStore';
 import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
+import { toDateInputString } from '../utils/dateInput';
 import type { CompleteSubmissionPayload, PatchSubmissionPayload } from '@/lib/validations/submissionSchema';
 
 export interface CanonicalCreateInput {
@@ -33,6 +34,8 @@ export interface CanonicalUpdateInput {
   newFileId?: string;
   oldAssetStatus?: string;
   idempotencyKey?: string;
+  actorId?: string;
+  actorRole?: string;
   requestId: string;
 }
 
@@ -45,6 +48,24 @@ export interface CanonicalReplaceAssetInput {
   expectedCurrentCellStateHash?: string;
   requestId: string;
   simulatePointerMismatch?: boolean;
+  actorId?: string;
+  actorRole?: string;
+}
+
+export interface CanonicalDeleteAssetInput {
+  submissionId: string;
+  docType: string;
+  expectedRevision?: number;
+  expectedVersion?: number;
+  actorId?: string;
+  actorRole?: string;
+  reason?: string;
+  requestId: string;
+}
+
+export interface CanonicalGetSubmissionOptions {
+  includeDeleted?: boolean;
+  includeRawStorageRefs?: boolean;
 }
 
 export interface CanonicalListParams {
@@ -54,6 +75,7 @@ export interface CanonicalListParams {
   updatedAfter?: string;
   state?: string;
   district?: string;
+  role?: UserRole;
 }
 
 export interface CanonicalSubmissionResult {
@@ -245,16 +267,153 @@ function maskPhone(raw?: string): string {
   return '******';
 }
 
-export function filterAuthorisedRecord(record: any, role: UserRole = 'caseworker'): AuthorisedRecordDTO {
+const DOC_ALIAS_TO_CANONICAL: Record<string, string> = {
+  passbookphoto: 'passbookPhoto',
+  passbook: 'passbookPhoto',
+  passbookphotourl: 'passbookPhoto',
+  aadhaarcardphoto: 'aadhaarCardPhoto',
+  aadhaar: 'aadhaarCardPhoto',
+  aadhaarcardphotourl: 'aadhaarCardPhoto',
+  childphoto: 'childPhoto',
+  photo: 'childPhoto',
+  childphotourl: 'childPhoto',
+  feereceiptphoto: 'feeReceiptPhoto',
+  feereceipt: 'feeReceiptPhoto',
+  fee_receipt: 'feeReceiptPhoto',
+  feereceiptphotourl: 'feeReceiptPhoto',
+  marksheetphoto: 'marksheetPhoto',
+  marksheet: 'marksheetPhoto',
+  marksheetphotourl: 'marksheetPhoto',
+  caregiversignature: 'caregiverSignature',
+  signature: 'caregiverSignature',
+  signaturedataurl: 'caregiverSignature',
+  signatureurl: 'caregiverSignature',
+};
+
+function isPrivateOrRestrictedAssetRef(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower.startsWith('gcs://') ||
+    lower.startsWith('gs://') ||
+    lower.startsWith('asset://') ||
+    lower.startsWith('storage://') ||
+    lower.startsWith('s3://') ||
+    lower.startsWith('urn:asset:') ||
+    lower.startsWith('=') ||
+    lower.includes('storage.googleapis.com/')
+  );
+}
+
+function isUsableNonPlaceholderRef(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed === 'Restricted Document' ||
+    lower.startsWith('restricted doc') ||
+    lower === 'data_url_stored_pending_auth' ||
+    lower === 'none' ||
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower === 'n/a' ||
+    lower === '—' ||
+    lower === '-' ||
+    lower === 'missing' ||
+    lower === 'pending'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function scrubNestedStorageSecrets(obj: any): void {
+  if (!obj || typeof obj !== 'object') return;
+  delete obj.bucketName;
+  delete obj.storageKey;
+  delete obj.storagePath;
+  delete obj.gcsUri;
+  delete obj.driveCellFormula;
+  delete obj.cellFormula;
+}
+
+function sanitizeAttachmentArray(rawAttachments: any, encodedId: string): any[] | undefined {
+  if (!Array.isArray(rawAttachments)) return undefined;
+  return rawAttachments.map((att: any) => {
+    if (!att || typeof att !== 'object') return att;
+    const rawType = String(att.canonicalDocType || att.docType || att.type || '').trim();
+    const canonicalType = DOC_ALIAS_TO_CANONICAL[rawType.toLowerCase()] || rawType || 'document';
+    const proxyUrl = encodedId
+      ? `/api/submissions/${encodedId}/asset?docType=${encodeURIComponent(canonicalType)}`
+      : undefined;
+    const safeAtt: Record<string, any> = {
+      docType: att.docType || canonicalType,
+      canonicalDocType: canonicalType,
+      ...(att.contentType ? { contentType: att.contentType } : {}),
+      ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+      ...(att.byteSize !== undefined ? { byteSize: att.byteSize } : {}),
+      ...(att.uploadedAt ? { uploadedAt: att.uploadedAt } : {}),
+      ...(att.updatedAt ? { updatedAt: att.updatedAt } : {}),
+      ...(att.status ? { status: att.status } : {}),
+      ...(proxyUrl ? { url: proxyUrl } : {}),
+    };
+    return safeAtt;
+  });
+}
+
+function sanitizeAssetHistoryArray(rawHistory: any): any[] | undefined {
+  if (!Array.isArray(rawHistory)) return undefined;
+  return rawHistory.map((item: any) => {
+    if (!item || typeof item !== 'object') return item;
+    const copy = { ...item };
+    delete copy.bucketName;
+    delete copy.storageKey;
+    delete copy.storagePath;
+    delete copy.gcsUri;
+    delete copy.previousGcsUri;
+    delete copy.newGcsUri;
+    delete copy.previousStorageKey;
+    delete copy.newStorageKey;
+    delete copy.driveCellFormula;
+    delete copy.cellFormula;
+    return copy;
+  });
+}
+
+export function filterAuthorisedRecord(
+  record: any,
+  role: UserRole = 'caseworker',
+  options?: { includeRawStorageRefs?: boolean }
+): AuthorisedRecordDTO {
   const safe = { ...record };
   // Never leak internal Sheet rowNumber
   delete safe.rowNumber;
   delete safe.sheetRow;
 
   // Mask sensitive PII per DPDP Act
-  const maskedAadhaarVal = maskAadhaar(safe.masked_aadhaar || safe.childAadhaarNumber || safe['24\nChild Aadhaar Number']);
-  const maskedBankVal = maskBankAccount(safe.bank_account_number || safe.bankAccountNumber || safe['21\nBank Account Number']);
-  const maskedPhoneVal = maskPhone(safe.caregiver_phone || safe.caregiverPhone || safe['16\nCaregiver Contact']);
+  const maskedAadhaarVal = maskAadhaar(
+    safe.masked_aadhaar ||
+      safe.childAadhaarNumber ||
+      safe['24\nChild Aadhaar Number'] ||
+      safe.demographics?.childAadhaarNumber ||
+      safe.bankingAndKyc?.childAadhaarNumber
+  );
+  const maskedBankVal = maskBankAccount(
+    safe.bank_account_number ||
+      safe.bankAccountNumber ||
+      safe['21\nBank Account Number'] ||
+      safe.bankingAndKyc?.bankAccountNumber
+  );
+  const maskedPhoneVal = maskPhone(
+    safe.caregiver_phone ||
+      safe.caregiverPhone ||
+      safe['16\nCaregiver Contact'] ||
+      safe.demographics?.contactNumber ||
+      safe.demographics?.caregiverPhone
+  );
 
   safe.masked_aadhaar = maskedAadhaarVal;
   safe.childAadhaarNumber = maskedAadhaarVal;
@@ -264,64 +423,295 @@ export function filterAuthorisedRecord(record: any, role: UserRole = 'caseworker
   safe.bankAccountNumber = maskedBankVal;
   safe['21\nBank Account Number'] = maskedBankVal;
 
+  if (safe.bankingAndKyc && typeof safe.bankingAndKyc === 'object') {
+    safe.bankingAndKyc = {
+      ...safe.bankingAndKyc,
+      bankAccountNumber: maskedBankVal || safe.bankingAndKyc.bankAccountNumber || '',
+    };
+    if (maskedAadhaarVal && safe.bankingAndKyc.childAadhaarNumber !== undefined) {
+      safe.bankingAndKyc.childAadhaarNumber = maskedAadhaarVal;
+    }
+  }
+
   if (role === 'supervisor' || role === 'auditor') {
     safe.caregiver_phone = maskedPhoneVal;
     safe.caregiverPhone = maskedPhoneVal;
     safe['16\nCaregiver Contact'] = maskedPhoneVal;
+    if (safe.demographics && typeof safe.demographics === 'object') {
+      safe.demographics = {
+        ...safe.demographics,
+        ...(safe.demographics.contactNumber !== undefined ? { contactNumber: maskedPhoneVal } : {}),
+        ...(safe.demographics.caregiverPhone !== undefined ? { caregiverPhone: maskedPhoneVal } : {}),
+        ...(maskedAadhaarVal && safe.demographics.childAadhaarNumber !== undefined ? { childAadhaarNumber: maskedAadhaarVal } : {}),
+      };
+    }
   }
 
-  // Remove raw file URLs for non-caseworkers and provide authorized proxy preview endpoints
-  if (role !== 'caseworker') {
-    const subId = safe._uuid || safe.uniqueId || safe.client_submission_id || safe.remote_submission_id || safe.id || '';
-    const encodedId = encodeURIComponent(subId);
+  // Server-internal callers (e.g. /asset or /export) may request raw storage refs strictly inside server process
+  if (options?.includeRawStorageRefs) {
+    return safe as AuthorisedRecordDTO;
+  }
 
-    const hadPassbook = Boolean(safe.passbook_photo_url || safe.passbookPhotoUrl || safe.hasPassbook || safe['25\nPassbook Front Page Link']);
-    const hadAadhaar = Boolean(safe.aadhaar_card_photo_url || safe.aadhaarCardPhotoUrl || safe.hasAadhaar || safe['26\nAadhaar Card Link']);
-    const hadChildPhoto = Boolean(safe.child_photo_url || safe.childPhotoUrl || safe.hasChildPhoto || safe['27\nPassport Size Photo Link']);
-    const hadFeeReceipt = Boolean(safe.fee_receipt_photo_url || safe.feeReceiptPhotoUrl || safe.hasFeeReceipt || safe['64\nSchool Fee Receipt Link']);
-    const hadMarksheet = Boolean(safe.marksheet_photo_url || safe.marksheetPhotoUrl || safe.hasMarksheet || safe['65\nMarksheet Photo Link']);
-    const hadSig = Boolean(safe.signature_data_url || safe.signatureDataUrl || safe.hasSignature || safe['72\nSignature Link']);
+  const subId =
+    safe.remoteSubmissionId ||
+    safe.remote_submission_id ||
+    safe.id ||
+    safe._uuid ||
+    safe.uniqueId ||
+    safe.client_submission_id ||
+    '';
+  const encodedId = encodeURIComponent(String(subId));
+  const rewriteAllSlots = role !== 'caseworker';
 
-    // Strip raw storage keys / URLs
-    delete safe.passbook_photo_url;
-    delete safe.passbookPhotoUrl;
-    delete safe.aadhaar_card_photo_url;
-    delete safe.aadhaarCardPhotoUrl;
-    delete safe.child_photo_url;
-    delete safe.childPhotoUrl;
-    delete safe.fee_receipt_photo_url;
-    delete safe.feeReceiptPhotoUrl;
-    delete safe.marksheet_photo_url;
-    delete safe.marksheetPhotoUrl;
-    delete safe.signature_data_url;
-    delete safe.signatureDataUrl;
+  const hasAttachmentOfType = (canonicalDocType: string): boolean => {
+    if (!Array.isArray(safe.attachments)) return false;
+    return safe.attachments.some((att: any) => {
+      if (!att || typeof att !== 'object') return false;
+      const t = String(att.canonicalDocType || att.docType || att.type || '').trim().toLowerCase();
+      if (DOC_ALIAS_TO_CANONICAL[t] !== canonicalDocType) return false;
+      return Boolean(att.gcsUri || att.url || att.fileData || att.dataUrl || att.cellFormula);
+    });
+  };
 
-    // Provide safe, authorized proxy preview endpoints
-    if (encodedId) {
-      if (hadPassbook) {
-        safe.passbookPhotoUrl = `/api/submissions/${encodedId}/asset?docType=passbookPhoto`;
-        safe.passbook_photo_url = safe.passbookPhotoUrl;
+  const passbookRaw =
+    safe.passbook_photo_url ||
+    safe.passbookPhotoUrl ||
+    safe.bankingAndKyc?.passbookPhotoUrl ||
+    safe.bankDetails?.passbookPhotoUrl ||
+    safe['25\nPassbook Front Page Link'];
+  const aadhaarRaw =
+    safe.aadhaar_card_photo_url ||
+    safe.aadhaarCardPhotoUrl ||
+    safe.bankingAndKyc?.aadhaarCardPhotoUrl ||
+    safe.bankDetails?.aadhaarCardPhotoUrl ||
+    safe['26\nAadhaar Card Link'];
+  const childPhotoRaw =
+    safe.child_photo_url ||
+    safe.childPhotoUrl ||
+    safe.bankingAndKyc?.childPhotoUrl ||
+    safe.bankDetails?.childPhotoUrl ||
+    safe['27\nPassport Size Photo Link'];
+  const feeReceiptRaw =
+    safe.fee_receipt_photo_url ||
+    safe.feeReceiptPhotoUrl ||
+    safe.educationExpenses?.feeReceiptPhotoUrl ||
+    safe.education?.feeReceiptPhotoUrl ||
+    safe['64\nSchool Fee Receipt Link'];
+  const marksheetRaw =
+    safe.marksheet_photo_url ||
+    safe.marksheetPhotoUrl ||
+    safe.educationExpenses?.marksheetPhotoUrl ||
+    safe.education?.marksheetPhotoUrl ||
+    safe['65\nMarksheet Photo Link'];
+  const sigRaw =
+    safe.signature_data_url ||
+    safe.signatureDataUrl ||
+    safe.signatureUrl ||
+    safe.caregiverConsent?.signatureDataUrl ||
+    safe.caregiverConsent?.signatureUrl ||
+    safe.consent?.signatureDataUrl ||
+    safe.consent?.caregiverSignature ||
+    safe['72\nSignature Link'] ||
+    safe['6\nSignature /\nThumb Impression'] ||
+    safe['6\nSignature / Thumb Impression'];
+
+  const hadPassbook = Boolean(safe.hasPassbook || isUsableNonPlaceholderRef(passbookRaw) || hasAttachmentOfType('passbookPhoto'));
+  const hadAadhaar = Boolean(safe.hasAadhaar || isUsableNonPlaceholderRef(aadhaarRaw) || hasAttachmentOfType('aadhaarCardPhoto'));
+  const hadChildPhoto = Boolean(safe.hasChildPhoto || isUsableNonPlaceholderRef(childPhotoRaw) || hasAttachmentOfType('childPhoto'));
+  const hadFeeReceipt = Boolean(safe.hasFeeReceipt || isUsableNonPlaceholderRef(feeReceiptRaw) || hasAttachmentOfType('feeReceiptPhoto'));
+  const hadMarksheet = Boolean(safe.hasMarksheet || isUsableNonPlaceholderRef(marksheetRaw) || hasAttachmentOfType('marksheetPhoto'));
+  const hadSig = Boolean(safe.hasSignature || isUsableNonPlaceholderRef(sigRaw) || hasAttachmentOfType('caregiverSignature'));
+
+  safe.hasPassbook = hadPassbook;
+  safe.hasAadhaar = hadAadhaar;
+  safe.hasChildPhoto = hadChildPhoto;
+  safe.hasFeeReceipt = hadFeeReceipt;
+  safe.hasMarksheet = hadMarksheet;
+  safe.hasSignature = hadSig;
+
+  const sanitizeDocField = (val: unknown, docTypeParam: string, present: boolean): string | undefined => {
+    if (rewriteAllSlots) {
+      return present && encodedId ? `/api/submissions/${encodedId}/asset?docType=${docTypeParam}` : undefined;
+    }
+    if (isPrivateOrRestrictedAssetRef(val) || (present && (!val || !isUsableNonPlaceholderRef(val)))) {
+      return encodedId ? `/api/submissions/${encodedId}/asset?docType=${docTypeParam}` : undefined;
+    }
+    return isUsableNonPlaceholderRef(val) ? String(val).trim() : undefined;
+  };
+
+  const nextPassbook = sanitizeDocField(passbookRaw, 'passbookPhoto', hadPassbook);
+  const nextAadhaar = sanitizeDocField(aadhaarRaw, 'aadhaarCardPhoto', hadAadhaar);
+  const nextChildPhoto = sanitizeDocField(childPhotoRaw, 'childPhoto', hadChildPhoto);
+  const nextFeeReceipt = sanitizeDocField(feeReceiptRaw, 'feeReceiptPhoto', hadFeeReceipt);
+  const nextMarksheet = sanitizeDocField(marksheetRaw, 'marksheetPhoto', hadMarksheet);
+  const nextSig = sanitizeDocField(sigRaw, 'caregiverSignature', hadSig);
+
+  const assignOrDelete = (obj: any, keys: string[], nextVal: string | undefined) => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const k of keys) {
+      if (nextVal !== undefined) {
+        if (k in obj || k === keys[0]) {
+          obj[k] = nextVal;
+        }
+      } else {
+        delete obj[k];
       }
-      if (hadAadhaar) {
-        safe.aadhaarCardPhotoUrl = `/api/submissions/${encodedId}/asset?docType=aadhaarCardPhoto`;
-        safe.aadhaar_card_photo_url = safe.aadhaarCardPhotoUrl;
+    }
+  };
+
+  // Strip/rewrite top-level doc keys and Sheet hyperlink columns
+  assignOrDelete(
+    safe,
+    ['passbookPhotoUrl', 'passbook_photo_url', '25\nPassbook Front Page Link', '25\\nPassbook Front Page Link', 'Passbook Front Page Link'],
+    nextPassbook
+  );
+  assignOrDelete(
+    safe,
+    ['aadhaarCardPhotoUrl', 'aadhaar_card_photo_url', '26\nAadhaar Card Link', '26\\nAadhaar Card Link', 'Aadhaar Card Link'],
+    nextAadhaar
+  );
+  assignOrDelete(
+    safe,
+    ['childPhotoUrl', 'child_photo_url', '27\nPassport Size Photo Link', '27\\nPassport Size Photo Link', 'Passport Size Photo Link'],
+    nextChildPhoto
+  );
+  assignOrDelete(
+    safe,
+    ['feeReceiptPhotoUrl', 'fee_receipt_photo_url', '64\nSchool Fee Receipt Link', '64\\nSchool Fee Receipt Link', 'School Fee Receipt Link'],
+    nextFeeReceipt
+  );
+  assignOrDelete(
+    safe,
+    ['marksheetPhotoUrl', 'marksheet_photo_url', '65\nMarksheet Photo Link', '65\\nMarksheet Photo Link', 'Marksheet Photo Link'],
+    nextMarksheet
+  );
+  assignOrDelete(
+    safe,
+    [
+      'signatureDataUrl',
+      'signature_data_url',
+      'signatureUrl',
+      'signature_url',
+      'consentSignatureUrl',
+      'caregiverSignature',
+      '72\nSignature Link',
+      '72\\nSignature Link',
+      'Signature Link',
+      '6\nSignature /\nThumb Impression',
+      '6\\nSignature /\\nThumb Impression',
+      '6\nSignature / Thumb Impression',
+      '6\\nSignature / Thumb Impression',
+    ],
+    nextSig
+  );
+
+  // Clone and sanitize nested containers so raw gcs:// or bucket refs never leak
+  if (safe.bankingAndKyc && typeof safe.bankingAndKyc === 'object') {
+    safe.bankingAndKyc = { ...safe.bankingAndKyc };
+    assignOrDelete(safe.bankingAndKyc, ['passbookPhotoUrl', 'passbook_photo_url', 'passbookProof', 'passbookLink'], nextPassbook);
+    assignOrDelete(safe.bankingAndKyc, ['aadhaarCardPhotoUrl', 'aadhaar_card_photo_url', 'aadhaarPhotoUrl', 'aadhaarLink'], nextAadhaar);
+    assignOrDelete(safe.bankingAndKyc, ['childPhotoUrl', 'child_photo_url', 'childPhotoLink'], nextChildPhoto);
+  }
+  if (safe.bankDetails && typeof safe.bankDetails === 'object') {
+    safe.bankDetails = { ...safe.bankDetails };
+    assignOrDelete(safe.bankDetails, ['passbookPhotoUrl', 'passbook_photo_url'], nextPassbook);
+    assignOrDelete(safe.bankDetails, ['aadhaarCardPhotoUrl', 'aadhaar_card_photo_url'], nextAadhaar);
+    assignOrDelete(safe.bankDetails, ['childPhotoUrl', 'child_photo_url'], nextChildPhoto);
+  }
+  if (safe.educationExpenses && typeof safe.educationExpenses === 'object') {
+    safe.educationExpenses = { ...safe.educationExpenses };
+    assignOrDelete(safe.educationExpenses, ['feeReceiptPhotoUrl', 'fee_receipt_photo_url', 'feeReceiptUrl', 'feeReceiptLink'], nextFeeReceipt);
+    assignOrDelete(safe.educationExpenses, ['marksheetPhotoUrl', 'marksheet_photo_url', 'marksheetPhotoLink'], nextMarksheet);
+  }
+  if (safe.education && typeof safe.education === 'object') {
+    safe.education = { ...safe.education };
+    assignOrDelete(safe.education, ['feeReceiptPhotoUrl', 'fee_receipt_photo_url'], nextFeeReceipt);
+    assignOrDelete(safe.education, ['marksheetPhotoUrl', 'marksheet_photo_url'], nextMarksheet);
+  }
+  if (safe.caregiverConsent && typeof safe.caregiverConsent === 'object') {
+    safe.caregiverConsent = { ...safe.caregiverConsent };
+    assignOrDelete(safe.caregiverConsent, ['signatureDataUrl', 'signature_data_url', 'signatureUrl', 'signature_url'], nextSig);
+    delete safe.caregiverConsent.signatureAssetId;
+  }
+  if (safe.consent && typeof safe.consent === 'object') {
+    safe.consent = { ...safe.consent };
+    assignOrDelete(safe.consent, ['signatureDataUrl', 'signature_data_url', 'signatureUrl', 'caregiverSignature'], nextSig);
+  }
+
+  // Strip/sanitize attachments[], assetHistory[], payload, raw_payload, and top-level storage keys
+  if (safe.attachments !== undefined) {
+    safe.attachments = sanitizeAttachmentArray(safe.attachments, encodedId);
+  }
+  if (safe.assetHistory !== undefined) {
+    safe.assetHistory = sanitizeAssetHistoryArray(safe.assetHistory);
+  }
+  scrubNestedStorageSecrets(safe);
+
+  for (const containerName of ['payload', 'raw_payload'] as const) {
+    if (safe[containerName] && typeof safe[containerName] === 'object') {
+      const cloned = { ...safe[containerName] };
+      assignOrDelete(cloned, ['passbookPhotoUrl', 'passbook_photo_url'], nextPassbook);
+      assignOrDelete(cloned, ['aadhaarCardPhotoUrl', 'aadhaar_card_photo_url'], nextAadhaar);
+      assignOrDelete(cloned, ['childPhotoUrl', 'child_photo_url'], nextChildPhoto);
+      assignOrDelete(cloned, ['feeReceiptPhotoUrl', 'fee_receipt_photo_url'], nextFeeReceipt);
+      assignOrDelete(cloned, ['marksheetPhotoUrl', 'marksheet_photo_url'], nextMarksheet);
+      assignOrDelete(cloned, ['signatureDataUrl', 'signature_data_url', 'signatureUrl'], nextSig);
+      if (cloned.bankingAndKyc && typeof cloned.bankingAndKyc === 'object') {
+        cloned.bankingAndKyc = {
+          ...cloned.bankingAndKyc,
+          bankAccountNumber: maskedBankVal || cloned.bankingAndKyc.bankAccountNumber || '',
+        };
+        if (maskedAadhaarVal && cloned.bankingAndKyc.childAadhaarNumber !== undefined) {
+          cloned.bankingAndKyc.childAadhaarNumber = maskedAadhaarVal;
+        }
+        assignOrDelete(cloned.bankingAndKyc, ['passbookPhotoUrl', 'passbook_photo_url'], nextPassbook);
+        assignOrDelete(cloned.bankingAndKyc, ['aadhaarCardPhotoUrl', 'aadhaar_card_photo_url'], nextAadhaar);
+        assignOrDelete(cloned.bankingAndKyc, ['childPhotoUrl', 'child_photo_url'], nextChildPhoto);
       }
-      if (hadChildPhoto) {
-        safe.childPhotoUrl = `/api/submissions/${encodedId}/asset?docType=childPhoto`;
-        safe.child_photo_url = safe.childPhotoUrl;
+      if (cloned.demographics && typeof cloned.demographics === 'object') {
+        cloned.demographics = {
+          ...cloned.demographics,
+          ...(maskedAadhaarVal && cloned.demographics.childAadhaarNumber !== undefined
+            ? { childAadhaarNumber: maskedAadhaarVal }
+            : {}),
+          ...(role === 'supervisor' || role === 'auditor'
+            ? {
+                ...(cloned.demographics.contactNumber !== undefined ? { contactNumber: maskedPhoneVal } : {}),
+                ...(cloned.demographics.caregiverPhone !== undefined ? { caregiverPhone: maskedPhoneVal } : {}),
+              }
+            : {}),
+        };
       }
-      if (hadFeeReceipt) {
-        safe.feeReceiptPhotoUrl = `/api/submissions/${encodedId}/asset?docType=feeReceiptPhoto`;
-        safe.fee_receipt_photo_url = safe.feeReceiptPhotoUrl;
+      if (maskedAadhaarVal && cloned.childAadhaarNumber !== undefined) {
+        cloned.childAadhaarNumber = maskedAadhaarVal;
       }
-      if (hadMarksheet) {
-        safe.marksheetPhotoUrl = `/api/submissions/${encodedId}/asset?docType=marksheetPhoto`;
-        safe.marksheet_photo_url = safe.marksheetPhotoUrl;
+      if (maskedBankVal && cloned.bankAccountNumber !== undefined) {
+        cloned.bankAccountNumber = maskedBankVal;
       }
-      if (hadSig) {
-        safe.signatureDataUrl = `/api/submissions/${encodedId}/asset?docType=caregiverSignature`;
-        safe.signature_data_url = safe.signatureDataUrl;
+      if ((role === 'supervisor' || role === 'auditor') && maskedPhoneVal) {
+        if (cloned.caregiverPhone !== undefined) cloned.caregiverPhone = maskedPhoneVal;
+        if (cloned.caregiver_phone !== undefined) cloned.caregiver_phone = maskedPhoneVal;
+        if (cloned.contactNumber !== undefined) cloned.contactNumber = maskedPhoneVal;
       }
+      if (cloned.educationExpenses && typeof cloned.educationExpenses === 'object') {
+        cloned.educationExpenses = { ...cloned.educationExpenses };
+        assignOrDelete(cloned.educationExpenses, ['feeReceiptPhotoUrl', 'fee_receipt_photo_url'], nextFeeReceipt);
+        assignOrDelete(cloned.educationExpenses, ['marksheetPhotoUrl', 'marksheet_photo_url'], nextMarksheet);
+      }
+      if (cloned.caregiverConsent && typeof cloned.caregiverConsent === 'object') {
+        cloned.caregiverConsent = { ...cloned.caregiverConsent };
+        assignOrDelete(cloned.caregiverConsent, ['signatureDataUrl', 'signature_data_url', 'signatureUrl'], nextSig);
+        delete cloned.caregiverConsent.signatureAssetId;
+      }
+      if (cloned.consent && typeof cloned.consent === 'object') {
+        cloned.consent = { ...cloned.consent };
+        assignOrDelete(cloned.consent, ['signatureDataUrl', 'signature_data_url', 'signatureUrl', 'caregiverSignature'], nextSig);
+      }
+      if (cloned.attachments !== undefined) {
+        cloned.attachments = sanitizeAttachmentArray(cloned.attachments, encodedId);
+      }
+      scrubNestedStorageSecrets(cloned);
+      safe[containerName] = cloned;
     }
   }
 
@@ -340,42 +730,808 @@ function sanitizeValue(val: any): any {
   return val;
 }
 
+function isPlainObject(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function pickNonEmptyString(...candidates: unknown[]): string {
+  for (const val of candidates) {
+    if (val === null || val === undefined) continue;
+    if (typeof val === 'string') {
+      if (val.trim() !== '') return val;
+      continue;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(val);
+    }
+  }
+  return '';
+}
+
+function pickDateString(...candidates: unknown[]): string {
+  for (const val of candidates) {
+    if (val === null || val === undefined || val === '') continue;
+    const formatted = toDateInputString(val);
+    if (formatted) return formatted;
+    if (typeof val === 'string' && val.trim() !== '') return val;
+  }
+  return '';
+}
+
+function pickNumericField(primaryCandidates: unknown[], fallbackCandidates: unknown[] = [], defaultVal: number = 0): number {
+  const scan = (list: unknown[]): { value?: number; sawZero: boolean } => {
+    let sawZero = false;
+    for (const val of list) {
+      if (val === null || val === undefined || val === '') continue;
+      if (typeof val === 'string' && val.trim() === '') continue;
+      const num = typeof val === 'number' ? val : Number(val);
+      if (!Number.isFinite(num)) continue;
+      if (num !== 0) return { value: num, sawZero: true };
+      sawZero = true;
+    }
+    return { sawZero };
+  };
+
+  const primary = scan(primaryCandidates);
+  if (primary.value !== undefined) return primary.value;
+  if (primary.sawZero) {
+    return 0;
+  }
+  const fb = scan(fallbackCandidates);
+  if (fb.value !== undefined) return fb.value;
+  if (fb.sawZero) return 0;
+  return defaultVal;
+}
+
 export function normalizeSubmissionData(raw: any, submissionId: string, fallbackVersion: number = 1): any {
   if (!raw) return null;
-  const id = raw['1\nUnique ID'] || raw.uniqueId || raw.client_submission_id || raw.remote_submission_id || submissionId;
-  const passbookPhotoUrl = sanitizeValue(raw['25\nPassbook Front Page Link'] || raw['25\\nPassbook Front Page Link'] || raw['Passbook Front Page Link'] || raw.passbook_photo_url || raw.passbookPhotoUrl || raw.bankingAndKyc?.passbookPhotoUrl || '');
-  const aadhaarCardPhotoUrl = sanitizeValue(raw['26\nAadhaar Card Link'] || raw['26\\nAadhaar Card Link'] || raw['Aadhaar Card Link'] || raw.aadhaar_card_photo_url || raw.aadhaarCardPhotoUrl || raw.bankingAndKyc?.aadhaarCardPhotoUrl || '');
-  const childPhotoUrl = sanitizeValue(raw['27\nPassport Size Photo Link'] || raw['27\\nPassport Size Photo Link'] || raw['Passport Size Photo Link'] || raw.child_photo_url || raw.childPhotoUrl || raw.bankingAndKyc?.childPhotoUrl || '');
-  const feeReceiptPhotoUrl = sanitizeValue(raw['64\nSchool Fee Receipt Link'] || raw['64\\nSchool Fee Receipt Link'] || raw['School Fee Receipt Link'] || raw.fee_receipt_photo_url || raw.feeReceiptPhotoUrl || raw.educationExpenses?.feeReceiptPhotoUrl || '');
-  const marksheetPhotoUrl = sanitizeValue(raw['65\nMarksheet Photo Link'] || raw['65\\nMarksheet Photo Link'] || raw['Marksheet Photo Link'] || raw.marksheet_photo_url || raw.marksheetPhotoUrl || raw.educationExpenses?.marksheetPhotoUrl || '');
-  const signatureDataUrl = sanitizeValue(
-    raw['6\nSignature /\nThumb Impression'] ||
-    raw['6\nSignature / Thumb Impression'] ||
-    raw['72\nSignature Link'] ||
-    raw['72\\nSignature Link'] ||
-    raw['Signature Link'] ||
-    raw.signature_data_url ||
-    raw.signatureDataUrl ||
-    raw.signature_url ||
-    raw.signatureUrl ||
-    raw.consentSignatureUrl ||
-    raw.caregiverConsent?.signatureDataUrl ||
-    raw.caregiverConsent?.signatureUrl ||
-    raw.consent?.signatureDataUrl ||
-    raw.consent?.caregiverSignature ||
-    raw.raw_payload?.caregiverConsent?.signatureDataUrl ||
-    raw.raw_payload?.consent?.caregiverSignature ||
-    ''
+
+  const p = isPlainObject(raw.payload) ? raw.payload : {};
+  const rp = isPlainObject(raw.raw_payload) ? raw.raw_payload : {};
+
+  const pDemo = isPlainObject(p.demographics) ? p.demographics : {};
+  const rawDemo = isPlainObject(raw.demographics) ? raw.demographics : {};
+  const rpDemo = isPlainObject(rp.demographics) ? rp.demographics : {};
+
+  const pBank = isPlainObject(p.bankingAndKyc) ? p.bankingAndKyc : (isPlainObject(p.bankDetails) ? p.bankDetails : {});
+  const rawBank = isPlainObject(raw.bankingAndKyc) ? raw.bankingAndKyc : (isPlainObject(raw.bankDetails) ? raw.bankDetails : {});
+  const rpBank = isPlainObject(rp.bankingAndKyc) ? rp.bankingAndKyc : (isPlainObject(rp.bankDetails) ? rp.bankDetails : {});
+
+  const pHouse = isPlainObject(p.householdFinancial) ? p.householdFinancial : {};
+  const rawHouse = isPlainObject(raw.householdFinancial) ? raw.householdFinancial : {};
+  const rpHouse = isPlainObject(rp.householdFinancial) ? rp.householdFinancial : {};
+
+  const pHealth = isPlainObject(p.health) ? p.health : {};
+  const rawHealth = isPlainObject(raw.health) ? raw.health : {};
+  const rpHealth = isPlainObject(rp.health) ? rp.health : {};
+
+  const pNut = isPlainObject(p.nutrition) ? p.nutrition : {};
+  const rawNut = isPlainObject(raw.nutrition) ? raw.nutrition : {};
+  const rpNut = isPlainObject(rp.nutrition) ? rp.nutrition : {};
+
+  const pEd = isPlainObject(p.educationStatus) ? p.educationStatus : (isPlainObject(p.education) ? p.education : {});
+  const rawEd = isPlainObject(raw.educationStatus) ? raw.educationStatus : (isPlainObject(raw.education) ? raw.education : {});
+  const rpEd = isPlainObject(rp.educationStatus) ? rp.educationStatus : (isPlainObject(rp.education) ? rp.education : {});
+
+  const pExp = isPlainObject(p.educationExpenses) ? p.educationExpenses : {};
+  const rawExp = isPlainObject(raw.educationExpenses) ? raw.educationExpenses : {};
+  const rpExp = isPlainObject(rp.educationExpenses) ? rp.educationExpenses : {};
+
+  const pReq = isPlainObject(p.educationSupportRequired) ? p.educationSupportRequired : {};
+  const rawReq = isPlainObject(raw.educationSupportRequired) ? raw.educationSupportRequired : {};
+  const rpReq = isPlainObject(rp.educationSupportRequired) ? rp.educationSupportRequired : {};
+
+  const pFr = isPlainObject(p.finalReview) ? p.finalReview : {};
+  const rawFr = isPlainObject(raw.finalReview) ? raw.finalReview : {};
+  const rpFr = isPlainObject(rp.finalReview) ? rp.finalReview : {};
+
+  const pConsent = isPlainObject(p.caregiverConsent) ? p.caregiverConsent : (isPlainObject(p.consent) ? p.consent : {});
+  const rawConsent = isPlainObject(raw.caregiverConsent) ? raw.caregiverConsent : (isPlainObject(raw.consent) ? raw.consent : {});
+  const rpConsent = isPlainObject(rp.caregiverConsent) ? rp.caregiverConsent : (isPlainObject(rp.consent) ? rp.consent : {});
+
+  const id = pickNonEmptyString(
+    raw['1\nUnique ID'],
+    p.uniqueId,
+    pDemo.artNumber,
+    rawDemo.artNumber,
+    raw.uniqueId,
+    raw.client_submission_id,
+    raw.remote_submission_id,
+    submissionId
   );
 
-  const version = Number(raw['2\nRevision Number'] || raw.version || raw.revisionNumber || fallbackVersion || 1);
+  const passbookPhotoUrl = sanitizeValue(pickNonEmptyString(
+    raw['25\nPassbook Front Page Link'],
+    raw['25\\nPassbook Front Page Link'],
+    raw['Passbook Front Page Link'],
+    pBank.passbookPhotoUrl,
+    rawBank.passbookPhotoUrl,
+    p.passbookPhotoUrl,
+    raw.passbook_photo_url,
+    raw.passbookPhotoUrl,
+    rpBank.passbookPhotoUrl,
+    rp.passbookPhotoUrl
+  ));
+  const aadhaarCardPhotoUrl = sanitizeValue(pickNonEmptyString(
+    raw['26\nAadhaar Card Link'],
+    raw['26\\nAadhaar Card Link'],
+    raw['Aadhaar Card Link'],
+    pBank.aadhaarCardPhotoUrl,
+    rawBank.aadhaarCardPhotoUrl,
+    p.aadhaarCardPhotoUrl,
+    raw.aadhaar_card_photo_url,
+    raw.aadhaarCardPhotoUrl,
+    rpBank.aadhaarCardPhotoUrl,
+    rp.aadhaarCardPhotoUrl
+  ));
+  const childPhotoUrl = sanitizeValue(pickNonEmptyString(
+    raw['27\nPassport Size Photo Link'],
+    raw['27\\nPassport Size Photo Link'],
+    raw['Passport Size Photo Link'],
+    pBank.childPhotoUrl,
+    rawBank.childPhotoUrl,
+    p.childPhotoUrl,
+    raw.child_photo_url,
+    raw.childPhotoUrl,
+    rpBank.childPhotoUrl,
+    rp.childPhotoUrl
+  ));
+  const feeReceiptPhotoUrl = sanitizeValue(pickNonEmptyString(
+    raw['64\nSchool Fee Receipt Link'],
+    raw['64\\nSchool Fee Receipt Link'],
+    raw['School Fee Receipt Link'],
+    pExp.feeReceiptPhotoUrl,
+    rawExp.feeReceiptPhotoUrl,
+    p.feeReceiptPhotoUrl,
+    raw.fee_receipt_photo_url,
+    raw.feeReceiptPhotoUrl,
+    rpExp.feeReceiptPhotoUrl,
+    rp.feeReceiptPhotoUrl
+  ));
+  const marksheetPhotoUrl = sanitizeValue(pickNonEmptyString(
+    raw['65\nMarksheet Photo Link'],
+    raw['65\\nMarksheet Photo Link'],
+    raw['Marksheet Photo Link'],
+    pExp.marksheetPhotoUrl,
+    rawExp.marksheetPhotoUrl,
+    p.marksheetPhotoUrl,
+    raw.marksheet_photo_url,
+    raw.marksheetPhotoUrl,
+    rpExp.marksheetPhotoUrl,
+    rp.marksheetPhotoUrl
+  ));
+  const signatureDataUrl = sanitizeValue(pickNonEmptyString(
+    raw['6\nSignature /\nThumb Impression'],
+    raw['6\nSignature / Thumb Impression'],
+    raw['72\nSignature Link'],
+    raw['72\\nSignature Link'],
+    raw['Signature Link'],
+    pConsent.signatureDataUrl,
+    pConsent.signatureUrl,
+    pConsent.caregiverSignature,
+    rawConsent.signatureDataUrl,
+    rawConsent.signatureUrl,
+    rawConsent.caregiverSignature,
+    p.signatureDataUrl,
+    raw.signature_data_url,
+    raw.signatureDataUrl,
+    raw.signature_url,
+    raw.signatureUrl,
+    raw.consentSignatureUrl,
+    rpConsent.signatureDataUrl,
+    rpConsent.caregiverSignature
+  ));
 
-  const hasPassbook = Boolean(passbookPhotoUrl && passbookPhotoUrl !== 'Restricted Document');
-  const hasAadhaar = Boolean(aadhaarCardPhotoUrl && aadhaarCardPhotoUrl !== 'Restricted Document');
-  const hasChildPhoto = Boolean(childPhotoUrl && childPhotoUrl !== 'Restricted Document');
-  const hasFeeReceipt = Boolean(feeReceiptPhotoUrl && feeReceiptPhotoUrl !== 'Restricted Document');
-  const hasMarksheet = Boolean(marksheetPhotoUrl && marksheetPhotoUrl !== 'Restricted Document');
-  const hasSignature = Boolean(signatureDataUrl && signatureDataUrl !== 'Restricted Document');
+  const version = pickNumericField(
+    [raw['2\nRevision Number'], raw.version, raw.revisionNumber, p.version, p.revisionNumber],
+    [rp.version],
+    fallbackVersion || 1
+  );
+
+  const hasPassbook = Boolean(raw.hasPassbook || (passbookPhotoUrl && passbookPhotoUrl !== 'Restricted Document'));
+  const hasAadhaar = Boolean(raw.hasAadhaar || (aadhaarCardPhotoUrl && aadhaarCardPhotoUrl !== 'Restricted Document'));
+  const hasChildPhoto = Boolean(raw.hasChildPhoto || (childPhotoUrl && childPhotoUrl !== 'Restricted Document'));
+  const hasFeeReceipt = Boolean(raw.hasFeeReceipt || (feeReceiptPhotoUrl && feeReceiptPhotoUrl !== 'Restricted Document'));
+  const hasMarksheet = Boolean(raw.hasMarksheet || (marksheetPhotoUrl && marksheetPhotoUrl !== 'Restricted Document'));
+  const hasSignature = Boolean(raw.hasSignature || (signatureDataUrl && signatureDataUrl !== 'Restricted Document'));
+
+  // Resolved Demographics (nested canonical paths first, then Sheet / top-level aliases, then raw_payload fallback)
+  const artNumber = pickNonEmptyString(
+    raw['1\nUnique ID'],
+    raw['42\nART ID Number'],
+    pDemo.artNumber,
+    rawDemo.artNumber,
+    p.artNumber,
+    raw.artNumber,
+    raw.art_number,
+    rpDemo.artNumber,
+    id
+  );
+  const childName = pickNonEmptyString(
+    pDemo.childName,
+    rawDemo.childName,
+    raw['9\nChild Name'],
+    p.childName,
+    raw.childName,
+    raw.child_name,
+    rpDemo.childName,
+    rp.childName
+  );
+  const dob = pickDateString(
+    pDemo.dob,
+    rawDemo.dob,
+    raw['10\nDate of Birth'],
+    p.dob,
+    raw.dob,
+    rpDemo.dob,
+    rp.dob
+  );
+  const dateOfFilling = pickDateString(
+    pDemo.dateOfFilling,
+    rawDemo.dateOfFilling,
+    raw['7\nVisit Date'],
+    p.dateOfFilling,
+    raw.dateOfFilling,
+    rpDemo.dateOfFilling,
+    rp.dateOfFilling
+  );
+  const calculatedAgeYears = pickNumericField(
+    [pDemo.calculatedAgeYears, rawDemo.calculatedAgeYears, raw['11\nAge'], p.calculatedAgeYears, raw.calculated_age, raw.calculatedAgeYears],
+    [rpDemo.calculatedAgeYears, rp.calculatedAgeYears],
+    0
+  );
+  const gender = pickNonEmptyString(
+    pDemo.gender,
+    rawDemo.gender,
+    raw['12\nGender'],
+    p.gender,
+    raw.gender,
+    rpDemo.gender,
+    rp.gender
+  );
+  const orphanStatus = pickNonEmptyString(
+    pDemo.orphanStatus,
+    rawDemo.orphanStatus,
+    raw['13\nOrphan Status'],
+    p.orphanStatus,
+    raw.orphanStatus,
+    rpDemo.orphanStatus
+  );
+  const caregiverName = pickNonEmptyString(
+    pDemo.caregiverName,
+    rawDemo.caregiverName,
+    pConsent.caregiverName,
+    rawConsent.caregiverName,
+    raw['14\nCaregiver Full Name'],
+    p.caregiverName,
+    raw.caregiverName,
+    raw.caregiver_name,
+    rpDemo.caregiverName,
+    rpConsent.caregiverName,
+    rp.caregiverName
+  );
+  const caregiverRelationship = pickNonEmptyString(
+    pDemo.caregiverRelationship,
+    rawDemo.caregiverRelationship,
+    pConsent.caregiverRelationship,
+    rawConsent.caregiverRelationship,
+    raw['15\nCaregiver Relation'],
+    p.caregiverRelationship,
+    raw.caregiverRelationship,
+    raw.caregiver_relationship,
+    rpDemo.caregiverRelationship,
+    rpConsent.caregiverRelationship,
+    rp.caregiverRelationship
+  );
+  const caregiverPhone = pickNonEmptyString(
+    pDemo.contactNumber,
+    pDemo.caregiverPhone,
+    rawDemo.contactNumber,
+    rawDemo.caregiverPhone,
+    raw['16\nCaregiver Contact'],
+    p.contactNumber,
+    p.caregiverPhone,
+    raw.caregiverPhone,
+    raw.caregiver_phone,
+    raw.contactNumber,
+    rpDemo.contactNumber,
+    rp.caregiverPhone
+  );
+  const resolvedAadhaar = pickNonEmptyString(
+    pDemo.childAadhaarNumber,
+    pDemo.maskedAadhaar,
+    rawDemo.childAadhaarNumber,
+    rawDemo.maskedAadhaar,
+    pBank.childAadhaarNumber,
+    rawBank.childAadhaarNumber,
+    raw['24\nChild Aadhaar Number'],
+    p.childAadhaarNumber,
+    raw.masked_aadhaar,
+    raw.aadhaarNumber,
+    raw.childAadhaarNumber,
+    rpDemo.childAadhaarNumber,
+    rpBank.childAadhaarNumber
+  );
+  const maskedAadhaar = maskAadhaar(resolvedAadhaar);
+  const fullAddress = pickNonEmptyString(
+    pDemo.fullAddress,
+    rawDemo.fullAddress,
+    raw['17\nAddress'],
+    p.fullAddress,
+    raw.fullAddress,
+    raw.address,
+    rpDemo.fullAddress,
+    rp.fullAddress
+  );
+  const state = pickNonEmptyString(
+    pDemo.state,
+    rawDemo.state,
+    raw['18\nState'],
+    p.state,
+    raw.state,
+    rpDemo.state,
+    rp.state
+  );
+  const district = pickNonEmptyString(
+    pDemo.district,
+    rawDemo.district,
+    raw['19\nDistrict'],
+    p.district,
+    raw.district,
+    rpDemo.district,
+    rp.district
+  );
+  const srName = pickNonEmptyString(
+    pDemo.srName,
+    rawDemo.srName,
+    raw['74\nSR Name'],
+    p.srName,
+    raw.srName,
+    rpDemo.srName
+  );
+  const ssrName = pickNonEmptyString(
+    pDemo.ssrName,
+    rawDemo.ssrName,
+    raw['75\nSSR Name'],
+    p.ssrName,
+    raw.ssrName,
+    rpDemo.ssrName
+  );
+  const guardianStatus = pickNonEmptyString(
+    pDemo.guardianStatus,
+    rawDemo.guardianStatus,
+    raw['76\nStatus of Guardian/Parent'],
+    p.guardianStatus,
+    raw.guardianStatus,
+    rpDemo.guardianStatus
+  );
+
+  // Banking & KYC
+  const bankAccountHolderName = pickNonEmptyString(
+    pBank.bankAccountHolderName,
+    rawBank.bankAccountHolderName,
+    raw['20\nBank Account Holder Name'],
+    p.bankAccountHolderName,
+    raw.account_holder_name,
+    raw.accountHolderName,
+    raw.bankAccountHolderName,
+    rpBank.bankAccountHolderName
+  );
+  const rawBankAccount = pickNonEmptyString(
+    pBank.bankAccountNumber,
+    rawBank.bankAccountNumber,
+    raw['21\nBank Account Number'],
+    p.bankAccountNumber,
+    raw.bank_account_number,
+    raw.accountNumber,
+    raw.bankAccountNumber,
+    rpBank.bankAccountNumber
+  );
+  const bankAccountNumber = maskBankAccount(rawBankAccount);
+  const bankIfscCode = pickNonEmptyString(
+    pBank.bankIfscCode,
+    rawBank.bankIfscCode,
+    raw['22\nBank IFSC Code'],
+    p.bankIfscCode,
+    raw.ifsc_code,
+    raw.ifscCode,
+    raw.bankIfscCode,
+    rpBank.bankIfscCode
+  );
+  const bankLinkedMobileNumber = pickNonEmptyString(
+    pBank.bankLinkedMobileNumber,
+    rawBank.bankLinkedMobileNumber,
+    raw['23\nBank Linked Mobile Number'],
+    p.bankLinkedMobileNumber,
+    raw.bankLinkedMobileNumber,
+    rpBank.bankLinkedMobileNumber
+  );
+
+  // Household & Financial
+  const totalFamilyMembers = pickNumericField(
+    [pHouse.totalFamilyMembers, rawHouse.totalFamilyMembers, raw['28\nTotal Family Members'], p.totalFamilyMembers, raw.totalFamilyMembers, raw.total_family_members],
+    [rpHouse.totalFamilyMembers, rp.totalFamilyMembers],
+    0
+  );
+  const numberOfChildrenUnder18 = pickNumericField(
+    [pHouse.numberOfChildrenUnder18, rawHouse.numberOfChildrenUnder18, raw['29\nChildren Under 18'], p.numberOfChildrenUnder18, raw.numberOfChildrenUnder18, raw.number_of_children_under_18],
+    [rpHouse.numberOfChildrenUnder18, rp.numberOfChildrenUnder18],
+    0
+  );
+  const monthlyHouseholdIncome = pickNumericField(
+    [pHouse.monthlyIncomeRs, pHouse.monthlyHouseholdIncome, rawHouse.monthlyIncomeRs, rawHouse.monthlyHouseholdIncome, raw['30\nMonthly Income'], p.monthlyIncomeRs, raw.monthly_household_income, raw.monthlyIncomeRs],
+    [rpHouse.monthlyIncomeRs, rpHouse.monthlyHouseholdIncome, rp.monthlyIncomeRs],
+    0
+  );
+  const primaryCaregiverOccupation = pickNonEmptyString(
+    pHouse.mainSourceOfIncome,
+    pHouse.primaryCaregiverOccupation,
+    rawHouse.mainSourceOfIncome,
+    rawHouse.primaryCaregiverOccupation,
+    raw['31\nIncome Source'],
+    p.mainSourceOfIncome,
+    raw.primary_caregiver_occupation,
+    raw.primaryCaregiverOccupation,
+    raw.mainSourceOfIncome,
+    rpHouse.mainSourceOfIncome,
+    rpHouse.primaryCaregiverOccupation
+  );
+
+  // Health & Clinical
+  const weightKg = pickNumericField(
+    [pHealth.weightKg, rawHealth.weightKg, raw['32\nCurrent Weight (kg)'], p.weightKg, raw.weight_kg, raw.weightKg],
+    [rpHealth.weightKg, rp.weightKg],
+    0
+  );
+  const heightCm = pickNumericField(
+    [pHealth.heightCm, rawHealth.heightCm, raw['33\nCurrent Height (cm)'], p.heightCm, raw.height_cm, raw.heightCm],
+    [rpHealth.heightCm, rp.heightCm],
+    0
+  );
+  const bmi = pickNumericField(
+    [pHealth.bmi, rawHealth.bmi, raw['34\nBMI'], p.bmi, raw.bmi],
+    [rpHealth.bmi, rp.bmi],
+    0
+  );
+  const bmiCategory = pickNonEmptyString(
+    pHealth.bmiCategory,
+    rawHealth.bmiCategory,
+    raw['35\nBMI Category'],
+    p.bmiCategory,
+    raw.nutrition_status,
+    raw.nutritionStatus,
+    raw.bmiCategory,
+    rpHealth.bmiCategory
+  );
+  const haemoglobinGdl = pickNumericField(
+    [pHealth.haemoglobinGdl, rawHealth.haemoglobinGdl, raw['36\nHemoglobin (g/dL)'], p.haemoglobinGdl, raw.haemoglobinGdl],
+    [rpHealth.haemoglobinGdl, rp.haemoglobinGdl],
+    0
+  );
+  const otherHealthConditions =
+    Array.isArray(pHealth.otherHealthConditions) && pHealth.otherHealthConditions.length > 0
+      ? pHealth.otherHealthConditions
+      : Array.isArray(rawHealth.otherHealthConditions) && rawHealth.otherHealthConditions.length > 0
+        ? rawHealth.otherHealthConditions
+        : raw['38\nComorbidities']
+          ? String(raw['38\nComorbidities']).split(',').map((s: string) => s.trim()).filter(Boolean)
+          : Array.isArray(raw.otherHealthConditions) && raw.otherHealthConditions.length > 0
+            ? raw.otherHealthConditions
+            : Array.isArray(rpHealth.otherHealthConditions)
+              ? rpHealth.otherHealthConditions
+              : [];
+  const otherHealthConditionSpecify = pickNonEmptyString(
+    pHealth.otherHealthConditionSpecify,
+    rawHealth.otherHealthConditionSpecify,
+    raw['39\nComorbidities Other'],
+    p.otherHealthConditionSpecify,
+    raw.otherHealthConditionSpecify,
+    rpHealth.otherHealthConditionSpecify
+  );
+  const artStatus = pickNonEmptyString(
+    pHealth.artStatus,
+    rawHealth.artStatus,
+    raw['40\nART Status'],
+    p.artStatus,
+    raw.artStatus,
+    rpHealth.artStatus
+  ) || 'On ART';
+  const artRegistrationDate = pickDateString(
+    pHealth.artRegistrationDate,
+    rawHealth.artRegistrationDate,
+    raw['41\nART Registration Date'],
+    p.artRegistrationDate,
+    raw.artRegistrationDate,
+    rpHealth.artRegistrationDate
+  );
+  const artInitiationDate = pickDateString(
+    pHealth.artInitiationDate,
+    rawHealth.artInitiationDate,
+    artRegistrationDate,
+    p.artInitiationDate,
+    raw.artInitiationDate,
+    rpHealth.artInitiationDate
+  );
+  const artIdNumber = pickNonEmptyString(
+    pHealth.artIdNumber,
+    rawHealth.artIdNumber,
+    raw['42\nART ID Number'],
+    p.artIdNumber,
+    raw.artIdNumber,
+    rpHealth.artIdNumber
+  );
+  const artMedicineType = pickNonEmptyString(
+    pHealth.artMedicineType,
+    rawHealth.artMedicineType,
+    raw['77\nType of ART Medicines'],
+    p.artMedicineType,
+    raw.artMedicineType,
+    rpHealth.artMedicineType
+  );
+  const cd4Count = pickNonEmptyString(
+    pHealth.cd4Count,
+    rawHealth.cd4Count,
+    raw['78\nCD4 Count (Latest)'],
+    p.cd4Count,
+    raw.cd4Count,
+    rpHealth.cd4Count
+  );
+  const vlStatus = pickNonEmptyString(
+    pHealth.vlStatus,
+    rawHealth.vlStatus,
+    raw['43\nVL Status'],
+    p.vlStatus,
+    raw.vlStatus,
+    rpHealth.vlStatus
+  );
+  const vlDate = pickDateString(
+    pHealth.vlDate,
+    rawHealth.vlDate,
+    raw['44\nVL Date'],
+    p.vlDate,
+    raw.vlDate,
+    rpHealth.vlDate
+  );
+  const viralLoad = pickNonEmptyString(
+    pHealth.viralLoad,
+    rawHealth.viralLoad,
+    raw['45\nViral Load'],
+    p.viralLoad,
+    raw.viralLoad,
+    rpHealth.viralLoad
+  );
+  const vlCategory = pickNonEmptyString(
+    pHealth.vlCategory,
+    rawHealth.vlCategory,
+    raw['46\nVL Category'],
+    p.vlCategory,
+    raw.vlCategory,
+    rpHealth.vlCategory
+  ) || (viralLoad || vlStatus ? classifyVLCategory(viralLoad, vlStatus) : '');
+  const hasDisability = pickNonEmptyString(
+    pHealth.hasDisability,
+    rawHealth.hasDisability,
+    raw['79\nIs Child With Disability'],
+    p.hasDisability,
+    raw.hasDisability,
+    rpHealth.hasDisability
+  ) || 'No';
+  const disabilityType = pickNonEmptyString(
+    pHealth.disabilityType,
+    rawHealth.disabilityType,
+    raw['80\nTypes of Disability'],
+    p.disabilityType,
+    raw.disabilityType,
+    rpHealth.disabilityType
+  );
+  const disabilityCertificateStatus = pickNonEmptyString(
+    pHealth.disabilityCertificateStatus,
+    rawHealth.disabilityCertificateStatus,
+    raw['81\nDisability Certificate'],
+    p.disabilityCertificateStatus,
+    raw.disabilityCertificateStatus,
+    rpHealth.disabilityCertificateStatus
+  );
+
+  // Nutrition
+  const appetite = pickNonEmptyString(
+    pNut.appetite,
+    rawNut.appetite,
+    raw['47\nAppetite'],
+    p.appetite,
+    raw.appetite,
+    rpNut.appetite
+  ) || 'Good';
+  const mealsPerDay = pickNumericField(
+    [pNut.mealsPerDay, rawNut.mealsPerDay, raw['48\nMeals per Day'], p.mealsPerDay, raw.mealsPerDay],
+    [rpNut.mealsPerDay],
+    3
+  );
+  const malnutritionSymptoms = pickNonEmptyString(
+    pNut.malnutritionSymptoms,
+    rawNut.malnutritionSymptoms,
+    raw['83\nSymptoms of Malnutrition'],
+    p.malnutritionSymptoms,
+    raw.malnutritionSymptoms,
+    rpNut.malnutritionSymptoms
+  );
+
+  // Education Status
+  const educationStatusVal = pickNonEmptyString(
+    pEd.educationStatus,
+    rawEd.educationStatus,
+    raw['49\nEducation Status'],
+    p.educationStatus,
+    rpEd.educationStatus
+  );
+  const educationStatusSpecify = pickNonEmptyString(
+    pEd.educationStatusSpecify,
+    rawEd.educationStatusSpecify,
+    raw['50\nEducation Status Specify'],
+    p.educationStatusSpecify,
+    raw.educationStatusSpecify,
+    rpEd.educationStatusSpecify
+  );
+  const schoolName = pickNonEmptyString(
+    pEd.schoolName,
+    rawEd.schoolName,
+    raw['51\nSchool Name'],
+    p.schoolName,
+    raw.schoolName,
+    rpEd.schoolName
+  );
+  const schoolSessionStartDate = pickDateString(
+    pEd.schoolSessionStartDate,
+    rawEd.schoolSessionStartDate,
+    raw['52\nSchool Session Start Date'],
+    p.schoolSessionStartDate,
+    raw.schoolSessionStartDate,
+    rpEd.schoolSessionStartDate
+  );
+  const schoolType = pickNonEmptyString(
+    pEd.schoolType,
+    rawEd.schoolType,
+    raw['53\nSchool Type'],
+    p.schoolType,
+    raw.school_type,
+    raw.schoolType,
+    rpEd.schoolType
+  );
+  const currentClass = pickNonEmptyString(
+    pEd.currentClass,
+    rawEd.currentClass,
+    raw['54\nCurrent Class'],
+    p.currentClass,
+    raw.school_grade,
+    raw.schoolGrade,
+    raw.currentClass,
+    rpEd.currentClass
+  );
+  const currentClassSpecify = pickNonEmptyString(
+    pEd.currentClassSpecify,
+    rawEd.currentClassSpecify,
+    raw['Current Class Specify'],
+    p.currentClassSpecify,
+    raw.school_grade_specify,
+    raw.currentClassSpecify,
+    rpEd.currentClassSpecify
+  );
+  const attendanceText = pickNonEmptyString(
+    pEd.attendance,
+    rawEd.attendance,
+    raw['55\nAttendance Status'],
+    p.attendance,
+    raw.attendance,
+    rpEd.attendance
+  );
+  const receivingEducationSchemeBenefit = pickNonEmptyString(
+    pEd.receivingEducationSchemeBenefit,
+    rawEd.receivingEducationSchemeBenefit,
+    raw['82\nEducation Scheme Benefit'],
+    p.receivingEducationSchemeBenefit,
+    raw.receivingEducationSchemeBenefit,
+    rpEd.receivingEducationSchemeBenefit
+  ) || 'No';
+
+  // Education Expenses
+  const schoolFees = pickNumericField(
+    [pExp.schoolFees, rawExp.schoolFees, raw['56\nSchool Fees'], p.schoolFees, raw.school_fees, raw.schoolFees],
+    [rpExp.schoolFees],
+    0
+  );
+  const tuitionFees = pickNumericField(
+    [pExp.tuitionFees, rawExp.tuitionFees, raw['57\nPrivate Tuition Fee'], p.tuitionFees, raw.tuition_fees, raw.tuitionFees],
+    [rpExp.tuitionFees],
+    0
+  );
+  const books = pickNumericField(
+    [pExp.books, rawExp.books, raw['58\nSchool Books'], p.books, raw.books],
+    [rpExp.books],
+    0
+  );
+  const stationery = pickNumericField(
+    [pExp.stationery, rawExp.stationery, raw['59\nSchool Stationery'], p.stationery, raw.stationery],
+    [rpExp.stationery],
+    0
+  );
+  const uniform = pickNumericField(
+    [pExp.uniform, rawExp.uniform, raw['60\nSchool Uniform'], p.uniform, raw.uniform],
+    [rpExp.uniform],
+    0
+  );
+  const transport = pickNumericField(
+    [pExp.transport, rawExp.transport, raw['61\nSchool Transport'], p.transport, raw.transport],
+    [rpExp.transport],
+    0
+  );
+  const otherExpenses = pickNumericField(
+    [pExp.otherExpenses, rawExp.otherExpenses, raw['62\nSchool Other Expenses'], p.otherExpenses, raw.other_expenses, raw.otherExpenses],
+    [rpExp.otherExpenses],
+    0
+  );
+  const expenseSumFallback = schoolFees + tuitionFees + books + stationery + uniform + transport + otherExpenses;
+  const totalAnnualCost = pickNumericField(
+    [pExp.totalAnnualCost, rawExp.totalAnnualCost, raw['63\nTotal Annual Education Cost'], p.totalAnnualCost, raw.recommended_grant_amount, raw.totalAnnualCost],
+    [rpExp.totalAnnualCost],
+    expenseSumFallback
+  );
+  const remarks = pickNonEmptyString(
+    pExp.remarks,
+    rawExp.remarks,
+    raw['66\nRemarks (If Any)'],
+    p.remarks,
+    raw.remarks,
+    raw.clinical_notes,
+    raw.clinicalNotes,
+    rpExp.remarks
+  );
+
+  // Education Support Required
+  const requiredSchoolFees = pickNumericField([pReq.requiredSchoolFees, rawReq.requiredSchoolFees, p.requiredSchoolFees, raw.requiredSchoolFees], [rpReq.requiredSchoolFees], 0);
+  const requiredTuitionFees = pickNumericField([pReq.requiredTuitionFees, rawReq.requiredTuitionFees, p.requiredTuitionFees, raw.requiredTuitionFees], [rpReq.requiredTuitionFees], 0);
+  const requiredBooks = pickNumericField([pReq.requiredBooks, rawReq.requiredBooks, p.requiredBooks, raw.requiredBooks], [rpReq.requiredBooks], 0);
+  const requiredStationery = pickNumericField([pReq.requiredStationery, rawReq.requiredStationery, p.requiredStationery, raw.requiredStationery], [rpReq.requiredStationery], 0);
+  const requiredUniform = pickNumericField([pReq.requiredUniform, rawReq.requiredUniform, p.requiredUniform, raw.requiredUniform], [rpReq.requiredUniform], 0);
+  const requiredTransport = pickNumericField([pReq.requiredTransport, rawReq.requiredTransport, p.requiredTransport, raw.requiredTransport], [rpReq.requiredTransport], 0);
+  const requiredOtherSupport = pickNumericField([pReq.requiredOtherSupport, rawReq.requiredOtherSupport, p.requiredOtherSupport, raw.requiredOtherSupport], [rpReq.requiredOtherSupport], 0);
+
+  // Final Review
+  const approvedAllianceIndia = pickNonEmptyString(
+    pFr.approvedAllianceIndia,
+    rawFr.approvedAllianceIndia,
+    raw['67\nApproved Alliance India'],
+    p.approvedAllianceIndia,
+    raw.approvedAllianceIndia,
+    rpFr.approvedAllianceIndia
+  );
+  const organizationName = pickNonEmptyString(
+    pFr.organizationName,
+    rawFr.organizationName,
+    raw['69\nOrganization Name'],
+    p.organizationName,
+    raw.organizationName,
+    rpFr.organizationName
+  );
+  const formSubmittedBy = pickNonEmptyString(
+    pFr.formSubmittedBy,
+    rawFr.formSubmittedBy,
+    raw['4\nSubmitted By'],
+    raw['8\nInterviewer Name'],
+    raw['70\nForm Submitted By'],
+    p.formSubmittedBy,
+    raw.interviewer_name,
+    raw.interviewerName,
+    raw.formSubmittedBy,
+    rpFr.formSubmittedBy
+  );
+  const organizationEmail = pickNonEmptyString(
+    pFr.organizationEmail,
+    rawFr.organizationEmail,
+    raw['71\nOrganization Email'],
+    p.organizationEmail,
+    raw.organizationEmail,
+    rpFr.organizationEmail
+  );
 
   const normalized: any = {
     ...raw,
@@ -383,51 +1539,67 @@ export function normalizeSubmissionData(raw: any, submissionId: string, fallback
     client_submission_id: id,
     remote_submission_id: id,
     uniqueId: id,
-    art_number: raw['1\nUnique ID'] || raw['42\nART ID Number'] || raw.artNumber || raw.art_number || id,
-    child_name: raw['9\nChild Name'] || raw.child_name || raw.childName || raw.demographics?.childName || '',
-    childName: raw['9\nChild Name'] || raw.childName || raw.child_name || raw.demographics?.childName || '',
-    dob: raw['10\nDate of Birth'] || raw.dob || '',
-    calculated_age: Number(raw['11\nAge'] || raw.calculated_age || raw.calculatedAgeYears || 0),
-    gender: raw['12\nGender'] || raw.gender || '',
-    caregiver_name: raw['14\nCaregiver Full Name'] || raw.caregiver_name || raw.caregiverName || '',
-    caregiverName: raw['14\nCaregiver Full Name'] || raw.caregiverName || raw.caregiver_name || '',
-    caregiver_relationship: raw['15\nCaregiver Relation'] || raw.caregiver_relationship || raw.caregiverRelationship || '',
-    caregiverRelationship: raw['15\nCaregiver Relation'] || raw.caregiverRelationship || raw.caregiver_relationship || '',
-    caregiverPhone: raw['16\nCaregiver Contact'] ? String(raw['16\nCaregiver Contact']) : (raw.caregiverPhone || raw.caregiver_phone || ''),
-    caregiver_phone: raw['16\nCaregiver Contact'] ? String(raw['16\nCaregiver Contact']) : (raw.caregiver_phone || raw.caregiverPhone || ''),
-    masked_aadhaar: maskAadhaar(raw['24\nChild Aadhaar Number'] || raw.masked_aadhaar || raw.demographics?.maskedAadhaar || raw.aadhaarNumber || raw.childAadhaarNumber || ''),
-    address: raw['17\nAddress'] || raw.address || raw.fullAddress || '',
-    state: raw['18\nState'] || raw.state || '',
-    district: raw['19\nDistrict'] || raw.district || '',
-    account_holder_name: raw['20\nBank Account Holder Name'] || raw.account_holder_name || raw.accountHolderName || raw.bankingAndKyc?.bankAccountHolderName || '',
-    bank_account_number: maskBankAccount(raw['21\nBank Account Number'] ? String(raw['21\nBank Account Number']) : (raw.bank_account_number || raw.accountNumber || raw.bankingAndKyc?.bankAccountNumber || '')),
-    ifsc_code: raw['22\nBank IFSC Code'] || raw.ifsc_code || raw.ifscCode || raw.bankingAndKyc?.bankIfscCode || '',
-    monthly_household_income: Number(raw['30\nMonthly Income'] || raw.monthly_household_income || raw.monthlyIncomeRs || 0),
-    primary_caregiver_occupation: raw['31\nIncome Source'] || raw.primary_caregiver_occupation || raw.primaryCaregiverOccupation || raw.mainSourceOfIncome || '',
-    weight_kg: Number(raw['32\nCurrent Weight (kg)'] || raw.weight_kg || raw.weightKg || 0),
-    height_cm: Number(raw['33\nCurrent Height (cm)'] || raw.height_cm || raw.heightCm || 0),
-    bmi: Number(raw['34\nBMI'] || raw.bmi || 0),
-    nutrition_status: raw['35\nBMI Category'] || raw.nutrition_status || raw.nutritionStatus || '',
-    clinical_notes: raw['38\nComorbidities'] || raw['66\nRemarks (If Any)'] || raw.clinical_notes || raw.clinicalNotes || '',
-    school_enrolled: raw['49\nEducation Status'] ? (raw['49\nEducation Status'] !== 'Not In School') : (raw.school_enrolled ?? raw.schoolEnrolled ?? true),
-    school_type: raw['53\nSchool Type'] || raw.school_type || raw.schoolType || '',
-    school_grade: raw['54\nCurrent Class'] || raw.school_grade || raw.schoolGrade || raw.currentClass || '',
-    school_grade_specify: raw['Current Class Specify'] || raw.school_grade_specify || raw.currentClassSpecify || '',
-    attendance_percentage: raw['55\nAttendance Status'] === 'Regular' ? 90 : (Number(raw.attendance_percentage || raw.attendancePercentage || 75)),
-    school_fees: Number(raw['56\nSchool Fees'] || raw.school_fees || raw.schoolFees || 0),
-    tuition_fees: Number(raw['57\nPrivate Tuition Fee'] || raw.tuition_fees || raw.tuitionFees || 0),
-    books: Number(raw['58\nSchool Books'] || raw.books || 0),
-    stationery: Number(raw['59\nSchool Stationery'] || raw.stationery || 0),
-    uniform: Number(raw['60\nSchool Uniform'] || raw.uniform || 0),
-    transport: Number(raw['61\nSchool Transport'] || raw.transport || 0),
-    other_expenses: Number(raw['62\nSchool Other Expenses'] || raw.other_expenses || raw.otherExpenses || 0),
+    art_number: artNumber,
+    child_name: childName,
+    childName,
+    dob,
+    calculated_age: calculatedAgeYears,
+    gender,
+    caregiver_name: caregiverName,
+    caregiverName,
+    caregiver_relationship: caregiverRelationship,
+    caregiverRelationship,
+    caregiverPhone,
+    caregiver_phone: caregiverPhone,
+    masked_aadhaar: maskedAadhaar,
+    address: fullAddress,
+    state,
+    district,
+    account_holder_name: bankAccountHolderName,
+    bank_account_number: bankAccountNumber,
+    ifsc_code: bankIfscCode,
+    monthly_household_income: monthlyHouseholdIncome,
+    primary_caregiver_occupation: primaryCaregiverOccupation,
+    weight_kg: weightKg,
+    height_cm: heightCm,
+    bmi,
+    nutrition_status: bmiCategory,
+    clinical_notes: pickNonEmptyString(raw['38\nComorbidities'], remarks) || remarks,
+    school_enrolled: educationStatusVal ? educationStatusVal !== 'Not In School' : (raw.school_enrolled ?? raw.schoolEnrolled ?? true),
+    school_type: schoolType,
+    school_grade: currentClass,
+    school_grade_specify: currentClassSpecify,
+    attendance_percentage:
+      attendanceText === 'Regular'
+        ? 90
+        : pickNumericField([raw.attendance_percentage, raw.attendancePercentage], [], 75),
+    school_fees: schoolFees,
+    tuition_fees: tuitionFees,
+    books,
+    stationery,
+    uniform,
+    transport,
+    other_expenses: otherExpenses,
     version,
     revision: version,
-    created_at: raw['3\nSubmission Time'] || raw.created_at || new Date().toISOString(),
-    updated_at: raw['73\nLast Updated'] || raw.updated_at || raw['3\nSubmission Time'] || new Date().toISOString(),
-    interviewer_name: raw['4\nSubmitted By'] || raw['8\nInterviewer Name'] || raw.interviewer_name || raw.interviewerName || '',
+    created_at:
+      raw.createdAt ||
+      raw.submissionTime ||
+      raw['3\nSubmission Time'] ||
+      raw.created_at ||
+      '',
+    updated_at:
+      raw.updatedAt ||
+      raw['73\nLast Updated'] ||
+      raw.updated_at ||
+      raw.submissionTime ||
+      raw.createdAt ||
+      raw['3\nSubmission Time'] ||
+      '',
+    interviewer_name: formSubmittedBy,
+    interviewerName: formSubmittedBy,
     grant_recommended: true,
-    recommended_grant_amount: Number(raw['63\nTotal Annual Education Cost'] || raw.recommended_grant_amount || raw.totalAnnualCost || 0),
+    recommended_grant_amount: totalAnnualCost,
     passbook_photo_url: passbookPhotoUrl,
     aadhaar_card_photo_url: aadhaarCardPhotoUrl,
     child_photo_url: childPhotoUrl,
@@ -446,100 +1618,153 @@ export function normalizeSubmissionData(raw: any, submissionId: string, fallback
     hasFeeReceipt,
     hasMarksheet,
     hasSignature,
+    caregiverConsent: {
+      ...rpConsent,
+      ...rawConsent,
+      ...pConsent,
+      caregiverName: pickNonEmptyString(pConsent.caregiverName, rawConsent.caregiverName, caregiverName, rpConsent.caregiverName),
+      caregiverRelationship: pickNonEmptyString(pConsent.caregiverRelationship, rawConsent.caregiverRelationship, caregiverRelationship, rpConsent.caregiverRelationship),
+      ...(signatureDataUrl ? { signatureDataUrl } : {}),
+    },
     bankingAndKyc: {
-      ...(raw.bankingAndKyc || raw.bankDetails || {}),
-      bankAccountHolderName: raw['20\nBank Account Holder Name'] || raw.account_holder_name || raw.accountHolderName || raw.bankingAndKyc?.bankAccountHolderName || '',
-      bankAccountNumber: maskBankAccount(raw['21\nBank Account Number'] ? String(raw['21\nBank Account Number']) : (raw.bank_account_number || raw.accountNumber || raw.bankingAndKyc?.bankAccountNumber || '')),
-      bankIfscCode: raw['22\nBank IFSC Code'] || raw.ifsc_code || raw.ifscCode || raw.bankingAndKyc?.bankIfscCode || '',
-      bankLinkedMobileNumber: raw['23\nBank Linked Mobile Number'] ? String(raw['23\nBank Linked Mobile Number']) : (raw.bankLinkedMobileNumber || ''),
+      ...rpBank,
+      ...rawBank,
+      ...pBank,
+      bankAccountHolderName,
+      bankAccountNumber,
+      bankIfscCode,
+      bankLinkedMobileNumber,
       passbookPhotoUrl,
       aadhaarCardPhotoUrl,
       childPhotoUrl,
     },
-    srName: raw['74\nSR Name'] || raw.srName || raw.demographics?.srName || '',
-    ssrName: raw['75\nSSR Name'] || raw.ssrName || raw.demographics?.ssrName || '',
-    guardianStatus: raw['76\nStatus of Guardian/Parent'] || raw.guardianStatus || raw.demographics?.guardianStatus || '',
-    artInitiationDate: raw['41\nART Registration Date'] || raw.artInitiationDate || raw.artRegistrationDate || raw.health?.artInitiationDate || '',
-    artIdNumber: raw['42\nART ID Number'] || raw.artIdNumber || raw.health?.artIdNumber || '',
-    artMedicineType: raw['77\nType of ART Medicines'] || raw.artMedicineType || raw.health?.artMedicineType || '',
-    cd4Count: raw['78\nCD4 Count (Latest)'] || raw.cd4Count || raw.health?.cd4Count || '',
-    hasDisability: raw['79\nIs Child With Disability'] || raw.hasDisability || raw.health?.hasDisability || 'No',
-    disabilityType: raw['80\nTypes of Disability'] || raw.disabilityType || raw.health?.disabilityType || '',
-    disabilityCertificateStatus: raw['81\nDisability Certificate'] || raw.disabilityCertificateStatus || raw.health?.disabilityCertificateStatus || '',
-    receivingEducationSchemeBenefit: raw['82\nEducation Scheme Benefit'] || raw.receivingEducationSchemeBenefit || raw.educationStatus?.receivingEducationSchemeBenefit || 'No',
-    malnutritionSymptoms: raw['83\nSymptoms of Malnutrition'] || raw.malnutritionSymptoms || raw.nutrition?.malnutritionSymptoms || '',
+    householdFinancial: {
+      ...rpHouse,
+      ...rawHouse,
+      ...pHouse,
+      totalFamilyMembers,
+      numberOfChildrenUnder18,
+      monthlyIncomeRs: monthlyHouseholdIncome,
+      monthlyHouseholdIncome,
+      mainSourceOfIncome: primaryCaregiverOccupation,
+    },
+    srName,
+    ssrName,
+    guardianStatus,
+    artInitiationDate,
+    artIdNumber,
+    artMedicineType,
+    cd4Count,
+    hasDisability,
+    disabilityType,
+    disabilityCertificateStatus,
+    receivingEducationSchemeBenefit,
+    malnutritionSymptoms,
     demographics: {
-      ...(raw.demographics || {}),
-      artNumber: raw['1\nUnique ID'] || raw['42\nART ID Number'] || raw.artNumber || raw.art_number || id,
-      childName: raw['9\nChild Name'] || raw.childName || raw.child_name || raw.demographics?.childName || '',
-      dob: raw['10\nDate of Birth'] || raw.dob || '',
-      calculatedAgeYears: Number(raw['11\nAge'] || raw.calculated_age || raw.calculatedAgeYears || 0),
-      gender: raw['12\nGender'] || raw.gender || '',
-      orphanStatus: raw['13\nOrphan Status'] || raw.orphanStatus || raw.demographics?.orphanStatus || '',
-      caregiverName: raw['14\nCaregiver Full Name'] || raw.caregiverName || raw.caregiver_name || '',
-      caregiverRelationship: raw['15\nCaregiver Relation'] || raw.caregiverRelationship || raw.caregiver_relationship || '',
-      contactNumber: raw['16\nCaregiver Contact'] ? String(raw['16\nCaregiver Contact']) : (raw.caregiverPhone || raw.caregiver_phone || ''),
-      fullAddress: raw['17\nAddress'] || raw.address || raw.fullAddress || '',
-      state: raw['18\nState'] || raw.state || '',
-      district: raw['19\nDistrict'] || raw.district || '',
-      srName: raw['74\nSR Name'] || raw.srName || raw.demographics?.srName || '',
-      ssrName: raw['75\nSSR Name'] || raw.ssrName || raw.demographics?.ssrName || '',
-      guardianStatus: raw['76\nStatus of Guardian/Parent'] || raw.guardianStatus || raw.demographics?.guardianStatus || '',
+      ...rpDemo,
+      ...rawDemo,
+      ...pDemo,
+      artNumber,
+      childName,
+      dob,
+      ...(dateOfFilling ? { dateOfFilling } : {}),
+      calculatedAgeYears,
+      gender,
+      orphanStatus,
+      caregiverName,
+      caregiverRelationship,
+      contactNumber: caregiverPhone,
+      fullAddress,
+      state,
+      district,
+      srName,
+      ssrName,
+      guardianStatus,
     },
     health: {
-      ...(raw.health || {}),
-      weightKg: Number(raw['32\nCurrent Weight (kg)'] || raw.weight_kg || raw.weightKg || 0),
-      heightCm: Number(raw['33\nCurrent Height (cm)'] || raw.height_cm || raw.heightCm || 0),
-      bmi: Number(raw['34\nBMI'] || raw.bmi || 0),
-      bmiCategory: raw['35\nBMI Category'] || raw.bmiCategory || '',
-      haemoglobinGdl: Number(raw['36\nHemoglobin (g/dL)'] || raw.haemoglobinGdl || 0),
-      otherHealthConditions: raw['38\nComorbidities'] ? String(raw['38\nComorbidities']).split(',').map((s: string) => s.trim()).filter(Boolean) : (raw.health?.otherHealthConditions || []),
-      otherHealthConditionSpecify: raw['39\nComorbidities Other'] || raw.health?.otherHealthConditionSpecify || '',
-      artStatus: raw['40\nART Status'] || raw.health?.artStatus || 'On ART',
-      artRegistrationDate: raw['41\nART Registration Date'] || raw.health?.artRegistrationDate || '',
-      artInitiationDate: raw['41\nART Registration Date'] || raw.artInitiationDate || raw.health?.artInitiationDate || '',
-      artIdNumber: raw['42\nART ID Number'] || raw.artIdNumber || raw.health?.artIdNumber || '',
-      artMedicineType: raw['77\nType of ART Medicines'] || raw.artMedicineType || raw.health?.artMedicineType || '',
-      cd4Count: raw['78\nCD4 Count (Latest)'] || raw.cd4Count || raw.health?.cd4Count || '',
-      vlStatus: raw['43\nVL Status'] || raw.health?.vlStatus || '',
-      vlDate: raw['44\nVL Date'] || raw.health?.vlDate || '',
-      viralLoad: raw['45\nViral Load'] || raw.health?.viralLoad || '',
-      currentlyOnArt: raw.health?.currentlyOnArt || raw.currentlyOnArt || undefined,
-      vlCategory: raw['46\nVL Category'] || raw.health?.vlCategory || (raw['45\nViral Load'] || raw.health?.viralLoad || raw['43\nVL Status'] || raw.health?.vlStatus ? classifyVLCategory(raw['45\nViral Load'] || raw.health?.viralLoad, raw['43\nVL Status'] || raw.health?.vlStatus) : ''),
-      hasDisability: raw['79\nIs Child With Disability'] || raw.hasDisability || raw.health?.hasDisability || 'No',
-      disabilityType: raw['80\nTypes of Disability'] || raw.disabilityType || raw.health?.disabilityType || '',
-      disabilityCertificateStatus: raw['81\nDisability Certificate'] || raw.disabilityCertificateStatus || raw.health?.disabilityCertificateStatus || '',
+      ...rpHealth,
+      ...rawHealth,
+      ...pHealth,
+      weightKg,
+      heightCm,
+      bmi,
+      bmiCategory,
+      haemoglobinGdl,
+      otherHealthConditions,
+      otherHealthConditionSpecify,
+      artStatus,
+      artRegistrationDate,
+      artInitiationDate,
+      artIdNumber,
+      artMedicineType,
+      cd4Count,
+      vlStatus,
+      vlDate,
+      viralLoad,
+      currentlyOnArt: pHealth.currentlyOnArt || rawHealth.currentlyOnArt || p.currentlyOnArt || raw.currentlyOnArt || undefined,
+      vlCategory,
+      hasDisability,
+      disabilityType,
+      disabilityCertificateStatus,
     },
     nutrition: {
-      ...(raw.nutrition || {}),
-      appetite: raw['47\nAppetite'] || raw.nutrition?.appetite || 'Good',
-      mealsPerDay: Number(raw['48\nMeals per Day'] || raw.nutrition?.mealsPerDay || 3),
-      malnutritionSymptoms: raw['83\nSymptoms of Malnutrition'] || raw.malnutritionSymptoms || raw.nutrition?.malnutritionSymptoms || '',
+      ...rpNut,
+      ...rawNut,
+      ...pNut,
+      appetite,
+      mealsPerDay,
+      malnutritionSymptoms,
     },
     educationStatus: {
-      ...(raw.educationStatus || {}),
-      educationStatus: raw['49\nEducation Status'] || raw.educationStatus?.educationStatus || '',
-      educationStatusSpecify: raw['50\nEducation Status Specify'] || raw.educationStatus?.educationStatusSpecify || '',
-      schoolName: raw['51\nSchool Name'] || raw.educationStatus?.schoolName || '',
-      schoolSessionStartDate: raw['52\nSchool Session Start Date'] || raw.educationStatus?.schoolSessionStartDate || '',
-      schoolType: raw['53\nSchool Type'] || raw.educationStatus?.schoolType || '',
-      currentClass: raw['54\nCurrent Class'] || raw.school_grade || raw.schoolGrade || raw.currentClass || raw.educationStatus?.currentClass || '',
-      currentClassSpecify: raw['Current Class Specify'] || raw.school_grade_specify || raw.currentClassSpecify || raw.educationStatus?.currentClassSpecify || '',
-      attendance: raw['55\nAttendance Status'] || raw.educationStatus?.attendance || '',
-      receivingEducationSchemeBenefit: raw['82\nEducation Scheme Benefit'] || raw.receivingEducationSchemeBenefit || raw.educationStatus?.receivingEducationSchemeBenefit || 'No',
+      ...rpEd,
+      ...rawEd,
+      ...pEd,
+      educationStatus: educationStatusVal,
+      educationStatusSpecify,
+      schoolName,
+      schoolSessionStartDate,
+      schoolType,
+      currentClass,
+      currentClassSpecify,
+      attendance: attendanceText,
+      receivingEducationSchemeBenefit,
     },
     educationExpenses: {
-      schoolFees: Number(raw['56\nSchool Fees'] || raw.school_fees || raw.schoolFees || raw.educationExpenses?.schoolFees || 0),
-      tuitionFees: Number(raw['57\nPrivate Tuition Fee'] || raw.tuition_fees || raw.tuitionFees || raw.educationExpenses?.tuitionFees || 0),
-      books: Number(raw['58\nSchool Books'] || raw.books || raw.educationExpenses?.books || 0),
-      stationery: Number(raw['59\nSchool Stationery'] || raw.stationery || raw.educationExpenses?.stationery || 0),
-      uniform: Number(raw['60\nSchool Uniform'] || raw.uniform || raw.educationExpenses?.uniform || 0),
-      transport: Number(raw['61\nSchool Transport'] || raw.transport || raw.educationExpenses?.transport || 0),
-      otherExpenses: Number(raw['62\nSchool Other Expenses'] || raw.other_expenses || raw.otherExpenses || raw.educationExpenses?.otherExpenses || 0),
-      remarks: raw['66\nRemarks (If Any)'] || raw.remarks || raw.clinical_notes || raw.educationExpenses?.remarks || '',
-      ...(raw.educationExpenses || {}),
+      ...rpExp,
+      ...rawExp,
+      ...pExp,
+      schoolFees,
+      tuitionFees,
+      books,
+      stationery,
+      uniform,
+      transport,
+      otherExpenses,
+      totalAnnualCost,
+      remarks,
       feeReceiptPhotoUrl,
       marksheetPhotoUrl,
+    },
+    educationSupportRequired: {
+      ...rpReq,
+      ...rawReq,
+      ...pReq,
+      requiredSchoolFees,
+      requiredTuitionFees,
+      requiredBooks,
+      requiredStationery,
+      requiredUniform,
+      requiredTransport,
+      requiredOtherSupport,
+    },
+    finalReview: {
+      ...rpFr,
+      ...rawFr,
+      ...pFr,
+      ...(approvedAllianceIndia ? { approvedAllianceIndia } : {}),
+      ...(organizationName ? { organizationName } : {}),
+      ...(formSubmittedBy ? { formSubmittedBy } : {}),
+      ...(organizationEmail ? { organizationEmail } : {}),
     },
   };
 
@@ -1180,7 +2405,7 @@ class CanonicalSubmissionAdapterService {
     }
 
     // Local / Dev Mock Store Execution
-    const mockRes = MockSheetStore.updateRecord(input.submissionId, input.patch, 'Caseworker', input.requestId);
+    const mockRes = MockSheetStore.updateRecord(input.submissionId, input.patch, 'Field Worker', input.requestId);
     if ('notFound' in mockRes) {
       return {
         status: 'error',
@@ -1196,7 +2421,7 @@ class CanonicalSubmissionAdapterService {
         status: 'conflict',
         statusCode: 409,
         code: 'OCC_CONFLICT',
-        message: 'The record has been updated by another caseworker. Please refresh before saving.',
+        message: 'The record has been updated by another field worker. Please refresh before saving.',
         currentVersion: mockRes.currentVersion,
         expectedVersion: mockRes.expectedVersion,
         requestId: input.requestId,
@@ -1225,7 +2450,7 @@ class CanonicalSubmissionAdapterService {
   async getSubmission(
     submissionId: string,
     role: UserRole = 'caseworker',
-    options?: { includeDeleted?: boolean }
+    options?: CanonicalGetSubmissionOptions
   ): Promise<CanonicalSubmissionResult> {
     if (this.getDataEngine() === 'firestore') {
       const adapter = await this.getFirestoreAdapter();
@@ -1247,38 +2472,72 @@ class CanonicalSubmissionAdapterService {
         raw.payload?.state;
       const resolvedDistrict =
         raw.district || raw.payload?.demographics?.district || raw.payload?.district;
-      const resolvedData = raw.payload
+      const merged = raw.payload
         ? {
             ...raw.payload,
+            id: raw.id,
             remote_submission_id: raw.id,
             remoteSubmissionId: raw.id,
             uniqueId: raw.uniqueId || raw.id,
             version: raw.version || 1,
             revisionNumber: raw.revisionNumber || 1,
+            ...(raw.submittedBy !== undefined ? { submittedBy: raw.submittedBy } : {}),
+            ...(raw.interviewerName !== undefined ? { interviewerName: raw.interviewerName } : {}),
             ...(raw.attachments !== undefined ? { attachments: raw.attachments } : {}),
+            ...(raw.assetHistory !== undefined ? { assetHistory: raw.assetHistory } : {}),
             ...(raw.authorId !== undefined ? { authorId: raw.authorId } : {}),
             ...(raw.submittedByWorkerId !== undefined ? { submittedByWorkerId: raw.submittedByWorkerId } : {}),
             ...(raw.authorIdentifier !== undefined ? { authorIdentifier: raw.authorIdentifier } : {}),
             ...(raw.userId !== undefined ? { userId: raw.userId } : {}),
             ...(resolvedState !== undefined && resolvedState !== '' ? { state: resolvedState } : {}),
             ...(resolvedDistrict !== undefined && resolvedDistrict !== '' ? { district: resolvedDistrict } : {}),
-            ...(raw.passbookPhotoUrl && !raw.payload.passbookPhotoUrl ? { passbookPhotoUrl: raw.passbookPhotoUrl } : {}),
-            ...(raw.aadhaarCardPhotoUrl && !raw.payload.aadhaarCardPhotoUrl ? { aadhaarCardPhotoUrl: raw.aadhaarCardPhotoUrl } : {}),
-            ...(raw.childPhotoUrl && !raw.payload.childPhotoUrl ? { childPhotoUrl: raw.childPhotoUrl } : {}),
-            ...(raw.feeReceiptPhotoUrl && !raw.payload.feeReceiptPhotoUrl ? { feeReceiptPhotoUrl: raw.feeReceiptPhotoUrl } : {}),
-            ...(raw.marksheetPhotoUrl && !raw.payload.marksheetPhotoUrl ? { marksheetPhotoUrl: raw.marksheetPhotoUrl } : {}),
-            ...(raw.signatureDataUrl && !raw.payload.signatureDataUrl ? { signatureDataUrl: raw.signatureDataUrl } : {}),
-            ...(raw.signatureUrl && !raw.payload.signatureUrl ? { signatureUrl: raw.signatureUrl } : {}),
+            ...(raw.isApproved !== undefined ? { isApproved: raw.isApproved } : {}),
+            ...(raw.approvedAllianceIndia !== undefined ? { approvedAllianceIndia: raw.approvedAllianceIndia } : {}),
+            ...(raw.approvalStatus !== undefined ? { approvalStatus: raw.approvalStatus } : {}),
+            ...(raw.status !== undefined ? { status: raw.status } : {}),
+            ...(raw.submissionTime !== undefined ? { submissionTime: raw.submissionTime } : {}),
+            ...(raw.createdAt !== undefined ? { createdAt: raw.createdAt } : {}),
+            ...(raw.updatedAt !== undefined ? { updatedAt: raw.updatedAt } : {}),
+            ...(raw.passbookPhotoUrl !== undefined ? { passbookPhotoUrl: raw.passbookPhotoUrl } : {}),
+            ...(raw.aadhaarCardPhotoUrl !== undefined ? { aadhaarCardPhotoUrl: raw.aadhaarCardPhotoUrl } : {}),
+            ...(raw.childPhotoUrl !== undefined ? { childPhotoUrl: raw.childPhotoUrl } : {}),
+            ...(raw.feeReceiptPhotoUrl !== undefined ? { feeReceiptPhotoUrl: raw.feeReceiptPhotoUrl } : {}),
+            ...(raw.marksheetPhotoUrl !== undefined ? { marksheetPhotoUrl: raw.marksheetPhotoUrl } : {}),
+            ...(raw.signatureDataUrl !== undefined ? { signatureDataUrl: raw.signatureDataUrl } : {}),
+            ...(raw.signatureUrl !== undefined ? { signatureUrl: raw.signatureUrl } : {}),
+            ...(typeof raw.hasPassbook === 'boolean' ? { hasPassbook: raw.hasPassbook } : {}),
+            ...(typeof raw.hasAadhaar === 'boolean' ? { hasAadhaar: raw.hasAadhaar } : {}),
+            ...(typeof raw.hasChildPhoto === 'boolean' ? { hasChildPhoto: raw.hasChildPhoto } : {}),
+            ...(typeof raw.hasFeeReceipt === 'boolean' ? { hasFeeReceipt: raw.hasFeeReceipt } : {}),
+            ...(typeof raw.hasMarksheet === 'boolean' ? { hasMarksheet: raw.hasMarksheet } : {}),
+            ...(typeof raw.hasSignature === 'boolean' ? { hasSignature: raw.hasSignature } : {}),
             ...(raw.deletedAt !== undefined ? { deletedAt: raw.deletedAt } : {}),
             ...(raw.deletedBy !== undefined ? { deletedBy: raw.deletedBy } : {}),
             ...(raw.deleteReason !== undefined ? { deleteReason: raw.deleteReason } : {}),
             ...(raw.isDeleted !== undefined ? { isDeleted: raw.isDeleted } : {}),
           }
         : raw;
+
+      const normalized = options?.includeRawStorageRefs
+        ? merged
+        : normalizeSubmissionData(merged, raw.id, raw.version || 1);
+      if (!options?.includeRawStorageRefs && normalized && typeof normalized === 'object') {
+        normalized.id = raw.id;
+        normalized.remote_submission_id = raw.id;
+        normalized.remoteSubmissionId = raw.id;
+        normalized.uniqueId = raw.uniqueId || raw.id;
+        if (resolvedState !== undefined && resolvedState !== '') normalized.state = resolvedState;
+        if (resolvedDistrict !== undefined && resolvedDistrict !== '') normalized.district = resolvedDistrict;
+      }
+
+      const authorised = filterAuthorisedRecord(normalized, role, {
+        includeRawStorageRefs: options?.includeRawStorageRefs,
+      });
+
       return {
         status: 'success',
         statusCode: 200,
-        data: resolvedData,
+        data: authorised,
         remoteSubmissionId: raw.id,
         uniqueId: raw.uniqueId || raw.id,
         version: raw.version || 1,
@@ -1339,7 +2598,9 @@ class CanonicalSubmissionAdapterService {
         }
 
         const normalized = normalizeSubmissionData(gasData.data, submissionId, gasData.revisionNumber || gasData.version || 1);
-        const authorised = filterAuthorisedRecord(normalized, role);
+        const authorised = filterAuthorisedRecord(normalized, role, {
+          includeRawStorageRefs: options?.includeRawStorageRefs,
+        });
 
         return {
           status: 'success',
@@ -1372,7 +2633,9 @@ class CanonicalSubmissionAdapterService {
 
     const raw = (record.raw_payload as any) || {};
     const normalized = normalizeSubmissionData({ ...raw, ...record }, submissionId, record.version);
-    const authorised = filterAuthorisedRecord(normalized, role);
+    const authorised = filterAuthorisedRecord(normalized, role, {
+      includeRawStorageRefs: options?.includeRawStorageRefs,
+    });
 
     return {
       status: 'success',
@@ -1390,10 +2653,51 @@ class CanonicalSubmissionAdapterService {
     if (this.getDataEngine() === 'firestore') {
       const adapter = await this.getFirestoreAdapter();
       const res = await adapter.listSubmissions(params);
+      const callerRole: UserRole = params.role || 'caseworker';
+      const sanitizedItems = (res.items || []).map((raw: any, idx: number) => {
+        const merged = raw?.payload
+          ? {
+              ...raw.payload,
+              id: raw.id,
+              remote_submission_id: raw.id,
+              remoteSubmissionId: raw.id,
+              uniqueId: raw.uniqueId || raw.id,
+              version: raw.version || 1,
+              revisionNumber: raw.revisionNumber || 1,
+              ...(raw.attachments !== undefined ? { attachments: raw.attachments } : {}),
+              ...(raw.authorId !== undefined ? { authorId: raw.authorId } : {}),
+              ...(raw.submittedByWorkerId !== undefined ? { submittedByWorkerId: raw.submittedByWorkerId } : {}),
+              ...(raw.authorIdentifier !== undefined ? { authorIdentifier: raw.authorIdentifier } : {}),
+              ...(raw.userId !== undefined ? { userId: raw.userId } : {}),
+              ...(raw.state !== undefined ? { state: raw.state } : {}),
+              ...(raw.district !== undefined ? { district: raw.district } : {}),
+              ...(raw.passbookPhotoUrl ? { passbookPhotoUrl: raw.passbookPhotoUrl } : {}),
+              ...(raw.aadhaarCardPhotoUrl ? { aadhaarCardPhotoUrl: raw.aadhaarCardPhotoUrl } : {}),
+              ...(raw.childPhotoUrl ? { childPhotoUrl: raw.childPhotoUrl } : {}),
+              ...(raw.feeReceiptPhotoUrl ? { feeReceiptPhotoUrl: raw.feeReceiptPhotoUrl } : {}),
+              ...(raw.marksheetPhotoUrl ? { marksheetPhotoUrl: raw.marksheetPhotoUrl } : {}),
+              ...(raw.signatureDataUrl ? { signatureDataUrl: raw.signatureDataUrl } : {}),
+              ...(raw.status !== undefined ? { status: raw.status } : {}),
+              ...(raw.submissionTime !== undefined ? { submissionTime: raw.submissionTime } : {}),
+            }
+          : raw;
+        const normalized = normalizeSubmissionData(
+          merged,
+          raw?.id || raw?.uniqueId || `FS-${idx + 1}`,
+          raw?.version || raw?.revisionNumber || 1
+        );
+        if (normalized && raw?.id) {
+          normalized.id = raw.id;
+          normalized.remote_submission_id = raw.id;
+          normalized.remoteSubmissionId = raw.id;
+          normalized.uniqueId = raw.uniqueId || raw.id;
+        }
+        return filterAuthorisedRecord(normalized, callerRole);
+      });
       return {
         status: 'success',
         statusCode: 200,
-        data: res.items,
+        data: sanitizedItems,
         pagination: {
           totalCount: res.totalCount,
           hasMore: res.hasMore,
@@ -1854,6 +3158,58 @@ class CanonicalSubmissionAdapterService {
   }
 
   /**
+   * CANONICAL NON-DESTRUCTIVE DOCUMENT REMOVAL
+   */
+  async deleteAsset(input: CanonicalDeleteAssetInput): Promise<CanonicalSubmissionResult> {
+    if (this.getDataEngine() === 'firestore') {
+      const adapter = await this.getFirestoreAdapter();
+      return await adapter.deleteAsset(input);
+    }
+
+    const docType = String(input.docType || '').toLowerCase();
+    const fieldMap: Record<string, string> = {
+      passbookphoto: 'passbookPhotoUrl',
+      passbook: 'passbookPhotoUrl',
+      aadhaarcardphoto: 'aadhaarCardPhotoUrl',
+      aadhaar: 'aadhaarCardPhotoUrl',
+      childphoto: 'childPhotoUrl',
+      photo: 'childPhotoUrl',
+      feereceiptphoto: 'feeReceiptPhotoUrl',
+      feereceipt: 'feeReceiptPhotoUrl',
+      marksheetphoto: 'marksheetPhotoUrl',
+      marksheet: 'marksheetPhotoUrl',
+      signature: 'signatureDataUrl',
+      caregiversignature: 'signatureDataUrl',
+    };
+    const fieldKey = fieldMap[docType] ||
+      (docType.includes('passbook') ? 'passbookPhotoUrl' :
+       docType.includes('aadhaar') ? 'aadhaarCardPhotoUrl' :
+       docType.includes('fee') ? 'feeReceiptPhotoUrl' :
+       docType.includes('mark') ? 'marksheetPhotoUrl' :
+       docType.includes('sig') ? 'signatureDataUrl' :
+       docType.includes('photo') ? 'childPhotoUrl' : undefined);
+
+    if (!fieldKey) {
+      return {
+        status: 'error',
+        statusCode: 400,
+        code: 'INVALID_DOC_TYPE',
+        message: `Unsupported document slot '${input.docType}'.`,
+        requestId: input.requestId,
+      };
+    }
+
+    return await this.updateSubmission({
+      submissionId: input.submissionId,
+      expectedVersion: input.expectedRevision !== undefined ? input.expectedRevision : input.expectedVersion,
+      patch: { [fieldKey]: '' } as any,
+      actorId: input.actorId,
+      actorRole: input.actorRole,
+      requestId: input.requestId,
+    });
+  }
+
+  /**
    * Safe server-side row lookup for reconciliation inspection
    */
   async lookupSubmissionRow(submissionId: string, docType = 'Signature'): Promise<{
@@ -2036,6 +3392,27 @@ class CanonicalSubmissionAdapterService {
       uniqueId: restored.record.client_submission_id || submissionId,
       restoredAt: restored.restoredAt,
     };
+  }
+
+  /**
+   * Records a persistent non-PII security/document/export audit event when Firestore is enabled.
+   */
+  async recordAuditEvent(event: Record<string, any>): Promise<void> {
+    if (this.getDataEngine() === 'firestore') {
+      const adapter = await this.getFirestoreAdapter();
+      await adapter.recordAuditEvent(event);
+    }
+  }
+
+  /**
+   * Retrieves sanitized audit history events for a submission.
+   */
+  async getSubmissionAuditHistory(submissionId: string, uniqueId?: string): Promise<Array<Record<string, any>>> {
+    if (this.getDataEngine() === 'firestore') {
+      const adapter = await this.getFirestoreAdapter();
+      return await adapter.getSubmissionAuditEvents(submissionId, uniqueId);
+    }
+    return [];
   }
 }
 

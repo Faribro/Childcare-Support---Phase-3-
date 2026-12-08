@@ -68,7 +68,7 @@ export function AnimatedAppetiteSelector({
     {
       id: 'Good',
       label: labels?.good || 'Good',
-      sublabel: 'Hearty & healthy intake',
+      sublabel: 'Hearty & healthy appetite',
       recommendedMeals: '3+ meals / day',
       badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
       activeBorder: 'border-emerald-500',
@@ -88,7 +88,7 @@ export function AnimatedAppetiteSelector({
     {
       id: 'Poor / Very low',
       label: labels?.poor || 'Poor / Very low',
-      sublabel: 'Severe lack of intake',
+      sublabel: 'Severe loss of appetite',
       recommendedMeals: '0–1 meal / day',
       badgeColor: 'bg-rose-100 text-rose-800 border-rose-300',
       activeBorder: 'border-rose-500',

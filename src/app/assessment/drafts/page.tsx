@@ -61,7 +61,7 @@ export default function DedicatedDraftsPage() {
             (p.id ||
               p.googleEmail ||
               p.email ||
-              (p.name && p.name !== 'Field Caseworker' && p.assignedState))
+              (p.name && p.name !== 'Field Worker' && p.assignedState))
           ) {
             isAuthed = true;
           }

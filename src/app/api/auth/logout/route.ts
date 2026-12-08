@@ -6,7 +6,10 @@ import {
   clearLeaderSessionCookie,
   clearDeviceBindingCookie,
 } from '@/lib/server/leaderSessionStore';
-import { clearAdminGateCookie } from '@/lib/server/staffAccessGateService';
+import {
+  clearAdminGateCookie,
+  clearStateGateCookie,
+} from '@/lib/server/staffAccessGateService';
 import { validateCsrfOrigin } from '@/lib/server/authorisation';
 
 export const dynamic = 'force-dynamic';
@@ -44,5 +47,6 @@ export async function POST(req: NextRequest) {
   clearLeaderSessionCookie(response, req);
   clearDeviceBindingCookie(response, req);
   clearAdminGateCookie(response, req);
+  clearStateGateCookie(response, req);
   return response;
 }

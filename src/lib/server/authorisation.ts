@@ -49,6 +49,8 @@ export interface SecurityAuditEvent {
     | 'RECORD_RESTORED'
     | 'EXPORT_ATTEMPT'
     | 'RECORD_EXPORTED'
+    | 'DOCUMENT_REPLACED'
+    | 'DOCUMENT_REMOVED'
     | 'STATE_TEAM_ACCESS_REVOKED'
     | 'STATE_TEAM_INVITATION_ISSUED';
   targetResource?: string;
@@ -747,10 +749,11 @@ export function evaluateRecordAccess(
   const recordDistrict =
     record?.district || record?.['19\nDistrict'] || record?.demographics?.district || undefined;
   const isAuthor = isRecordAuthor(scope, record);
+  const enforceDistrictCheck = scope.role !== 'FIELD_USER' && Boolean(recordDistrict);
 
   if (
     !isStateAuthorized(scope, recordState) ||
-    (recordDistrict && !isDistrictAuthorized(scope, recordState, recordDistrict))
+    (enforceDistrictCheck && !isDistrictAuthorized(scope, recordState, recordDistrict))
   ) {
     return {
       allowed: false,
@@ -830,7 +833,7 @@ export function filterRecordsByScope<T extends { state?: string; district?: stri
       });
     if (!stateMatch) return false;
 
-    if (scope.allowedDistricts.includes('*')) return true;
+    if (scope.role === 'FIELD_USER' || scope.allowedDistricts.includes('*')) return true;
     const rDistrict = (
       r.district ||
       r['19\nDistrict'] ||

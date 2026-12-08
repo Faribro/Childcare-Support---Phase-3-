@@ -124,7 +124,7 @@ describe('Dedicated Drafts Page (/assessment/drafts)', () => {
       expect(screen.getByText(/Rohan Gupta/)).toBeDefined();
     });
 
-    const resumeButtons = screen.getAllByRole('button', { name: /Resume Intake/i });
+    const resumeButtons = screen.getAllByRole('button', { name: /Resume Survey/i });
     expect(resumeButtons.length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(resumeButtons[0]);

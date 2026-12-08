@@ -16,6 +16,8 @@ import { useSupervisorData, type SupervisorBeneficiaryRow } from '@/hooks/useSup
 import { processQueue, isWorkerRunning } from '@/features/submission/submissionWorker';
 import { migrateLegacyItems } from '@/features/submission/submissionQueueRepository';
 import { submissionEvents } from '@/features/submission/submissionEvents';
+import { isValidUuidV4 } from '@/features/submission/submissionTypes';
+import { useSmartRealtimeRefresh } from '@/hooks/useSmartRealtimeRefresh';
 import type { SyncQueueItem, AssessmentRecord } from '@/types/domain';
 import {
   Search,
@@ -583,7 +585,12 @@ function SyncCentreContent() {
         }
         setFieldServerStatus('success');
       } catch (err: any) {
-        setFieldServerError({ message: err?.message || 'Unable to load submitted records' });
+        const msg = String(err?.message || '');
+        const friendlyMessage =
+          msg.includes('401') || msg.includes('403')
+            ? 'Your session has expired or requires sign-in. Please sign in again to view confirmed server records.'
+            : msg || 'Unable to load submitted records';
+        setFieldServerError({ message: friendlyMessage });
         setFieldServerStatus('error');
       }
     },
@@ -632,8 +639,12 @@ function SyncCentreContent() {
   }, [isUnlocked, user, tabParam, router]);
 
   const canEnterBankDetails = Boolean(
-    isUnlocked &&
-    (user?.role === 'ADMIN' || user?.role === 'LEADERSHIP')
+    user?.isVerified &&
+      (user.role === 'FIELD_USER' ||
+        (isUnlocked &&
+          (user.role === 'ADMIN' ||
+            user.role === 'LEADERSHIP' ||
+            (user.role === 'STATE_REVIEWER' && user.canEdit !== false))))
   );
 
   const [bankTargetItem, setBankTargetItem] = useState<UnifiedAssessmentItem | null>(null);
@@ -749,7 +760,7 @@ function SyncCentreContent() {
             (parsed.id ||
               parsed.googleEmail ||
               parsed.email ||
-              (parsed.name && parsed.name !== 'Field Caseworker' && parsed.assignedState))
+              (parsed.name && parsed.name !== 'Field Worker' && parsed.assignedState))
           ) {
             isAuthed = true;
           }
@@ -818,6 +829,8 @@ function SyncCentreContent() {
 
     window.addEventListener('child_nutrition:sync_completed', handleServerSyncComplete);
     window.addEventListener('child_nutrition:record_synced', handleServerSyncComplete);
+    window.addEventListener('child_nutrition:doc_uploaded', handleServerSyncComplete);
+    window.addEventListener('child_nutrition:submission_deleted', handleServerSyncComplete);
     window.addEventListener('child_nutrition:record_queued', handleSyncUpdate);
 
     // Periodic autosync check every 30 seconds
@@ -840,9 +853,27 @@ function SyncCentreContent() {
       unsubSending();
       window.removeEventListener('child_nutrition:sync_completed', handleServerSyncComplete);
       window.removeEventListener('child_nutrition:record_synced', handleServerSyncComplete);
+      window.removeEventListener('child_nutrition:doc_uploaded', handleServerSyncComplete);
+      window.removeEventListener('child_nutrition:submission_deleted', handleServerSyncComplete);
       window.removeEventListener('child_nutrition:record_queued', handleSyncUpdate);
     };
   }, [loadLocalData, loadFieldSubmissions, refreshServer, isEvalUser, user?.isVerified, router]);
+
+  useSmartRealtimeRefresh(
+    () => {
+      invalidatePortalCache('sync');
+      void loadLocalData(false);
+      if (!isEvalUser && user?.isVerified) {
+        void loadFieldSubmissions(true);
+      }
+    },
+    {
+      enabled: Boolean(!isEvalUser && user?.isVerified),
+      intervalMs: 5000,
+      minGapMs: 1500,
+      events: ['child_nutrition:doc_uploaded', 'child_nutrition:submission_deleted'],
+    }
+  );
 
   const [retryingItemId, setRetryingItemId] = useState<number | null>(null);
   const [noEligibleWarning, setNoEligibleWarning] = useState<string | null>(null);
@@ -902,7 +933,8 @@ function SyncCentreContent() {
     const isInterviewerNameIssue =
       item.validationIssuePaths?.includes('interviewerName') ||
       Boolean(item.lastError?.includes('interviewerName'));
-    const targetUrl = `/assessment/record/${encodeURIComponent(item.id)}/edit${isInterviewerNameIssue ? '?focus=interviewerName' : ''}`;
+    const routeId = isValidUuidV4(item.submissionId) ? item.submissionId : item.id;
+    const targetUrl = `/assessment/record/${encodeURIComponent(routeId)}/edit${isInterviewerNameIssue ? '?focus=interviewerName' : ''}`;
     router.push(targetUrl);
   };
 
@@ -1102,10 +1134,23 @@ function SyncCentreContent() {
         sheetsStatus = 'waiting';
       }
 
-      if (map.has(id)) {
-        const existing = map.get(id)!;
-        if (qItem.status !== 'synced' || revisionNumber >= existing.revisionNumber) {
-          map.set(id, {
+      const matchedKey = map.has(id)
+        ? id
+        : Array.from(map.entries()).find(([, entry]) => {
+            const candidateUuid = qItem.remoteSubmissionId || payload.remoteSubmissionId || qItem.submissionUuid;
+            return Boolean(
+              candidateUuid &&
+              (entry.submissionId === candidateUuid ||
+                entry.rawRecord?.remoteSubmissionId === candidateUuid ||
+                entry.rawRecord?._uuid === candidateUuid ||
+                entry.id === qItem.submissionUuid)
+            );
+          })?.[0];
+
+      if (matchedKey && map.has(matchedKey)) {
+        const existing = map.get(matchedKey)!;
+        if (qItem.status !== 'synced' || revisionNumber > existing.revisionNumber) {
+          map.set(matchedKey, {
             ...existing,
             queueId: qItem.id,
             revisionNumber: Math.max(revisionNumber, existing.revisionNumber),
@@ -1118,7 +1163,7 @@ function SyncCentreContent() {
             lastError: qItem.errorMessage || undefined,
             retryCount: qItem.retryCount,
             validationIssuePaths: qItem.validationIssuePaths,
-            rawRecord: payload,
+            rawRecord: qItem.status !== 'synced' ? payload : existing.rawRecord,
             isOutbox,
           });
         }
@@ -1397,6 +1442,28 @@ function SyncCentreContent() {
               >
                 Edit
               </button>
+
+              {canEnterBankDetails && !item.isOutbox && stages.approvalState === 'approved' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    setBankTargetItem({
+                      ...item,
+                      submissionId: item.submissionId || item.id,
+                    });
+                  }}
+                  data-testid={`sync-bank-btn-${item.submissionId || item.id}`}
+                  className={`touch-target-44 min-h-[44px] text-xs px-3.5 font-bold rounded-xl transition-all active:scale-[0.97] cursor-pointer flex items-center justify-center gap-1.5 flex-1 sm:flex-initial ${
+                    isBankPending
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs shadow-emerald-600/20'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200'
+                  }`}
+                >
+                  <Landmark className="w-3.5 h-3.5" />
+                  <span>{isBankPending ? 'Enter Bank Details' : 'Update Bank Details'}</span>
+                </button>
+              )}
 
               {/* Per-status semantic action button */}
               {item.status === 'ready_to_sync' && (
@@ -1893,16 +1960,48 @@ function SyncCentreContent() {
 
           {/* Survey Lists Section */}
           <section className="space-y-4">
-            {activeTab === 'bank_pending' && !canEnterBankDetails && (
+            {activeTab !== 'drafts' && activeTab !== 'outbox' && serverStatus === 'error' && (
+              <div
+                role="alert"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl border border-rose-200 bg-rose-50/90 text-rose-900 shadow-2xs"
+              >
+                <div className="flex items-start gap-2.5 text-xs">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p className="font-bold">Unable to load confirmed server records</p>
+                    <p className="text-[11px] text-rose-700">
+                      {serverError?.message ||
+                        'Unable to load submitted records. Please check your sign-in session or connection.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void retryServer()}
+                  className="touch-target-44 min-h-[44px] text-xs px-3.5 font-bold bg-white hover:bg-rose-100/80 border border-rose-300 text-rose-800 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            {activeTab === 'bank_pending' && (
               <div
                 role="note"
                 className="flex items-start gap-3 p-3.5 bg-emerald-50/90 border border-emerald-200 rounded-2xl text-emerald-950"
               >
                 <Landmark className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-0.5 text-xs">
-                  <p className="font-bold">Bank Details Status (Read-Only Preview)</p>
+                  <p className="font-bold">
+                    {canEnterBankDetails
+                      ? 'Post-Approval Bank Details & Passbook Follow-Up'
+                      : 'Bank Details Status (Sign In Required)'}
+                  </p>
                   <p className="text-[11px] text-emerald-800">
-                    Self-service bank details entry is not yet live for field worker accounts. Approved records awaiting bank completion are processed by programme administration.
+                    {canEnterBankDetails
+                      ? 'Records listed below are Leadership-approved and awaiting beneficiary bank details and passbook document upload. Tap "Enter Bank Details" on any approved child card.'
+                      : 'Sign in with your verified Field Worker or State Team account to enter beneficiary bank details and upload passbook proof.'}
                   </p>
                 </div>
               </div>

@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
+import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { AppShell } from '@/components/layout/AppShell';
 import { SupervisorTabNav } from '@/components/supervisor/SupervisorTabNav';
+import { StateTeamModal } from '@/components/supervisor/StateTeamModal';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 import { EvaluationLoginModal } from '@/components/auth/EvaluationLoginModal';
+import { useSmartRealtimeRefresh, broadcastRealtimeUpdate } from '@/hooks/useSmartRealtimeRefresh';
 import {
   Users,
   CheckCircle2,
@@ -13,7 +15,6 @@ import {
   Clock,
   Shield,
   AlertCircle,
-  RefreshCw,
   Loader2,
   Lock,
   Building,
@@ -25,6 +26,8 @@ import {
   Sparkles,
   KeyRound,
   Ban,
+  RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { INDIAN_STATES_AND_UTS } from '@/lib/clinical/nutritionCalculations';
@@ -53,6 +56,7 @@ interface AccessInvitationItem {
   id: string;
   invitedEmail: string;
   assignedState: string;
+  organization?: string;
   status: 'ACTIVE' | 'REDEEMED' | 'EXPIRED' | 'REVOKED';
   issuedBy: string;
   issuedAt: number;
@@ -61,7 +65,6 @@ interface AccessInvitationItem {
 }
 
 function RegistrationsReviewContent() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const targetId = searchParams?.get('id')?.trim() || null;
 
@@ -71,6 +74,7 @@ function RegistrationsReviewContent() {
   const [assignedStateMap, setAssignedStateMap] = useState<Record<string, string>>({});
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteState, setInviteState] = useState('Maharashtra');
+  const [inviteOrg, setInviteOrg] = useState('');
   const [inviteExpiryDays, setInviteExpiryDays] = useState(7);
   const [issuedPlainCode, setIssuedPlainCode] = useState<string | null>(null);
   const [isIssuingInvite, setIsIssuingInvite] = useState(false);
@@ -79,20 +83,25 @@ function RegistrationsReviewContent() {
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [teamModalState, setTeamModalState] = useState<string | null>(null);
 
   const isAuthorized = user?.role === 'LEADERSHIP' || user?.role === 'ADMIN';
 
-  const fetchRegistrations = async () => {
-    setIsLoading(true);
-    setError(null);
+  const fetchRegistrations = useCallback(async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setIsLoading(true);
+      setError(null);
+    }
     try {
       const [regRes, invRes] = await Promise.all([
-        fetch('/api/admin/registrations', { headers: { Accept: 'application/json' } }),
-        fetch('/api/admin/state-team-invitations', { headers: { Accept: 'application/json' } }),
+        fetch('/api/admin/registrations', { cache: 'no-store', headers: { Accept: 'application/json' } }),
+        fetch('/api/admin/state-team-invitations', { cache: 'no-store', headers: { Accept: 'application/json' } }),
       ]);
       const data = await regRes.json();
       if (!regRes.ok || data.status === 'error') {
-        setError(data.error || 'Failed to load registrations.');
+        if (!options?.silent) {
+          setError(data.error || 'Failed to load registrations.');
+        }
       } else {
         const list: RegistrationItem[] = data.data.registrations || [];
         // If a targetId is provided in URL, prioritize and sort it to the top
@@ -112,11 +121,15 @@ function RegistrationsReviewContent() {
         }
       }
     } catch {
-      setError('Network error while loading registrations.');
+      if (!options?.silent) {
+        setError('Network error while loading registrations.');
+      }
     } finally {
-      setIsLoading(false);
+      if (!options?.silent) {
+        setIsLoading(false);
+      }
     }
-  };
+  }, [targetId]);
 
   useEffect(() => {
     if (isLoaded && isUnlocked && isAuthorized) {
@@ -124,7 +137,48 @@ function RegistrationsReviewContent() {
     } else if (isLoaded) {
       setIsLoading(false);
     }
-  }, [isLoaded, isUnlocked, isAuthorized, targetId]);
+  }, [isLoaded, isUnlocked, isAuthorized, fetchRegistrations]);
+
+  useSmartRealtimeRefresh(() => fetchRegistrations({ silent: true }), {
+    enabled: Boolean(isLoaded && isUnlocked && isAuthorized),
+    intervalMs: 5000,
+    events: ['child_nutrition:registrations_updated'],
+  });
+
+  const groupedByState = useMemo(() => {
+    const groups = new Map<string, RegistrationItem[]>();
+    for (const reg of registrations) {
+      const stateKey = (reg.assignedState || reg.requestedState || 'Unassigned').trim();
+      const existing = groups.get(stateKey);
+      if (existing) {
+        existing.push(reg);
+      } else {
+        groups.set(stateKey, [reg]);
+      }
+    }
+
+    return Array.from(groups.entries())
+      .map(([stateName, items]) => ({ stateName, items }))
+      .sort((a, b) => {
+        const aHasTarget = targetId ? a.items.some((i) => i.id === targetId) : false;
+        const bHasTarget = targetId ? b.items.some((i) => i.id === targetId) : false;
+        if (aHasTarget !== bHasTarget) return aHasTarget ? -1 : 1;
+
+        const aHasPending = a.items.some((i) => i.status === 'PENDING' || i.status === 'PENDING_APPROVAL');
+        const bHasPending = b.items.some((i) => i.status === 'PENDING' || i.status === 'PENDING_APPROVAL');
+        if (aHasPending !== bHasPending) return aHasPending ? -1 : 1;
+
+        return a.stateName.localeCompare(b.stateName);
+      });
+  }, [registrations, targetId]);
+
+  const teamModalCoordinators = useMemo(() => {
+    if (!teamModalState) return [];
+    const targetGroup = groupedByState.find(
+      (g) => g.stateName.toLowerCase() === teamModalState.toLowerCase()
+    );
+    return targetGroup?.items || [];
+  }, [groupedByState, teamModalState]);
 
   const handleApprove = async (id: string, email: string, fallbackState: string) => {
     const serverState = assignedStateMap[id] || fallbackState;
@@ -147,7 +201,8 @@ function RegistrationsReviewContent() {
         setError(data.error || 'Failed to approve registration.');
       } else {
         setActionSuccess(`Approved State Team access for ${email} (${serverState}).`);
-        await fetchRegistrations();
+        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
+        await fetchRegistrations({ silent: true });
       }
     } catch {
       setError('Network error while processing approval.');
@@ -175,10 +230,78 @@ function RegistrationsReviewContent() {
         setError(data.error || 'Failed to revoke access.');
       } else {
         setActionSuccess(`Access revoked for ${email}. Active sessions blocked immediately.`);
-        await fetchRegistrations();
+        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
+        await fetchRegistrations({ silent: true });
       }
     } catch {
       setError('Network error while revoking access.');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleReinstate = async (id: string, email: string, fallbackState: string) => {
+    const serverState = assignedStateMap[id] || fallbackState;
+    if (!confirm(`Reinstate State Team access for ${email} assigned to ${serverState}?`)) {
+      return;
+    }
+
+    setProcessingId(id);
+    setActionSuccess(null);
+    setError(null);
+
+    try {
+      const res = await fetch(`/api/admin/registrations/${id}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assignedState: serverState, reinstate: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.status === 'error') {
+        setError(data.error || 'Failed to reinstate State Team access.');
+      } else {
+        setActionSuccess(
+          `Reinstated State Team access for ${email} (${serverState}) and sent fresh welcome credentials.`
+        );
+        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
+        await fetchRegistrations({ silent: true });
+      }
+    } catch {
+      setError('Network error while reinstating access.');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleDeleteRegistration = async (id: string, email: string) => {
+    if (
+      !confirm(
+        `Remove / reset registration records and revoke any active codes for ${email}? They will be able to sign up or receive a fresh Sheet invitation again.`
+      )
+    ) {
+      return;
+    }
+
+    setProcessingId(id);
+    setActionSuccess(null);
+    setError(null);
+
+    try {
+      const res = await fetch(`/api/admin/registrations/${id}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok || data.status === 'error') {
+        setError(data.error || 'Failed to remove registration.');
+      } else {
+        setActionSuccess(
+          data.message || `Removed registration and reset access state for ${email}.`
+        );
+        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
+        await fetchRegistrations({ silent: true });
+      }
+    } catch {
+      setError('Network error while removing registration.');
     } finally {
       setProcessingId(null);
     }
@@ -202,6 +325,7 @@ function RegistrationsReviewContent() {
         body: JSON.stringify({
           invitedEmail: inviteEmail.trim(),
           assignedState: inviteState,
+          ...(inviteOrg.trim() ? { organization: inviteOrg.trim() } : {}),
           expiresInDays: inviteExpiryDays,
         }),
       });
@@ -214,7 +338,9 @@ function RegistrationsReviewContent() {
           `Issued single-use invitation for ${inviteEmail.trim()} (${inviteState}).`
         );
         setInviteEmail('');
-        await fetchRegistrations();
+        setInviteOrg('');
+        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
+        await fetchRegistrations({ silent: true });
       }
     } catch {
       setError('Network error while issuing invitation.');
@@ -231,7 +357,8 @@ function RegistrationsReviewContent() {
       });
       if (res.ok) {
         setActionSuccess('Invitation code revoked.');
-        await fetchRegistrations();
+        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
+        await fetchRegistrations({ silent: true });
       }
     } catch {
       setError('Failed to revoke invitation.');
@@ -259,7 +386,8 @@ function RegistrationsReviewContent() {
         setError(data.error || 'Failed to reject registration.');
       } else {
         setActionSuccess(`Registration for ${email} has been rejected.`);
-        await fetchRegistrations();
+        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
+        await fetchRegistrations({ silent: true });
       }
     } catch {
       setError('Network error while processing rejection.');
@@ -283,7 +411,7 @@ function RegistrationsReviewContent() {
         setError(data.error || 'Failed to dispatch administrator notification.');
       } else {
         setActionSuccess(`Approval request email successfully sent to ${data.data?.recipient || 'administrator'}.`);
-        await fetchRegistrations();
+        await fetchRegistrations({ silent: true });
       }
     } catch {
       setError('Network error while dispatching notification.');
@@ -319,19 +447,25 @@ function RegistrationsReviewContent() {
               State Team coordinator approvals and invitations are reserved for Administration and Administrator accounts.
             </p>
             <div className="text-xs text-[#093282] bg-sky-50/80 border border-sky-200 rounded-xl p-3 text-left">
-              As a State Reviewer for <strong>{reviewerState}</strong>, you can view the active field workers, their assigned districts, SR/SSR details, and survey submission totals in the Field Workers Directory.
+              As a State Reviewer for <strong>{reviewerState}</strong>, you can view the active field workers, their assigned districts, SR/SSR details, and survey submission totals.
             </div>
             <div className="pt-2">
               <Button
-                onClick={() => router.push('/supervisor/field-workers')}
-                className="w-full bg-[#155AD1] hover:bg-[#093282] text-white rounded-full text-xs py-2.5 rounded-xl flex items-center justify-center gap-2 font-semibold shadow-xs"
+                onClick={() => setTeamModalState(reviewerState)}
+                className="w-full bg-[#155AD1] hover:bg-[#093282] text-white rounded-full text-xs py-2.5 flex items-center justify-center gap-2 font-semibold shadow-xs"
               >
                 <Users className="w-4 h-4" />
-                View {reviewerState} Field Workers Directory
+                View {reviewerState} Team
               </Button>
             </div>
           </div>
         </div>
+        <StateTeamModal
+          isOpen={Boolean(teamModalState)}
+          stateName={teamModalState}
+          coordinators={[]}
+          onClose={() => setTeamModalState(null)}
+        />
       </AppShell>
     );
   }
@@ -401,41 +535,7 @@ function RegistrationsReviewContent() {
   return (
     <AppShell>
       <div className="w-full max-w-7xl mx-auto px-4 pt-2 pb-6 sm:pt-3 sm:pb-8 space-y-5">
-        <SupervisorTabNav
-          rightAction={
-            <Button
-              onClick={fetchRegistrations}
-              variant="ghost"
-              size="sm"
-              className="h-9 px-3.5 text-xs font-semibold text-[#093282] bg-sky-50/80 hover:bg-sky-100 border border-sky-200 rounded-full flex items-center gap-1.5 cursor-pointer transition-colors"
-              disabled={isLoading}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-[#155AD1] ${isLoading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </Button>
-          }
-        />
-
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
-              <Shield className="w-6 h-6 text-[#155AD1]" />
-              State Team Registrations Review
-            </h1>
-            <p className="text-sm text-slate-500 mt-1">
-              Review and authorize external state coordinators before activating field-team invitation codes.
-            </p>
-          </div>
-          <Button
-            onClick={fetchRegistrations}
-            variant="secondary"
-            className="flex items-center gap-2 text-xs"
-            disabled={isLoading}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-        </div>
+        <SupervisorTabNav />
 
         {error && (
           <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm flex items-start gap-3">
@@ -496,7 +596,7 @@ function RegistrationsReviewContent() {
             </div>
           </div>
 
-          <form onSubmit={handleIssueAccessInvitation} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+          <form onSubmit={handleIssueAccessInvitation} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
             <div className="md:col-span-2">
               <label htmlFor="admin-invite-email" className="block text-xs font-semibold text-slate-700 mb-1">
                 Coordinator Work Email
@@ -508,6 +608,20 @@ function RegistrationsReviewContent() {
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
                 placeholder="coordinator@allianceindia.org"
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#155AD1]"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-invite-org" className="block text-xs font-semibold text-slate-700 mb-1">
+                Organization / Partner / SR
+              </label>
+              <input
+                id="admin-invite-org"
+                type="text"
+                maxLength={120}
+                value={inviteOrg}
+                onChange={(e) => setInviteOrg(e.target.value)}
+                placeholder="Alliance India (optional)"
                 className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#155AD1]"
               />
             </div>
@@ -603,102 +717,127 @@ function RegistrationsReviewContent() {
               <p className="text-sm font-medium">No registrations recorded yet.</p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
-              {registrations.map((reg) => {
-                const isTarget = targetId === reg.id;
-                const isPending = reg.status === 'PENDING_APPROVAL' || reg.status === 'PENDING';
-                const isApproved = reg.status === 'APPROVED';
-                const isRejected = reg.status === 'REJECTED' || reg.status === 'SUSPENDED' || reg.status === 'REVOKED';
-                const isProcessing = processingId === reg.id;
-                const effectiveAssignedState = assignedStateMap[reg.id] || reg.assignedState || reg.requestedState;
+            <div className="divide-y divide-slate-200">
+              {groupedByState.map((stateGroup) => (
+                <section
+                  key={stateGroup.stateName}
+                  aria-label={`${stateGroup.stateName} coordinators`}
+                  className="flex flex-col md:flex-row items-stretch"
+                >
+                  {/* Side State Category Rail */}
+                  <div className="w-full md:w-44 lg:w-48 shrink-0 bg-gradient-to-b from-sky-50/90 to-slate-50 border-b md:border-b-0 md:border-r border-sky-100 px-4 py-3.5 md:py-5 flex md:flex-col items-center md:items-start justify-between md:justify-center gap-2">
+                    <div className="flex items-center gap-1.5 text-sm font-bold text-[#093282]">
+                      <MapPin className="w-4 h-4 text-[#155AD1] shrink-0" />
+                      <span className="leading-snug">{stateGroup.stateName}</span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-semibold text-slate-600 bg-white border border-sky-200/80 px-2 py-0.5 rounded-full">
+                        {stateGroup.items.length} {stateGroup.items.length === 1 ? 'coordinator' : 'coordinators'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTeamModalState(stateGroup.stateName)}
+                        className="md:hidden inline-flex items-center gap-1 text-[11px] font-semibold text-[#155AD1] hover:text-[#093282] bg-white border border-sky-200 px-2.5 py-0.5 rounded-full"
+                      >
+                        <Users className="w-3 h-3" />
+                        View Team
+                      </button>
+                    </div>
+                  </div>
 
-                let notesParsed: any = null;
-                try {
-                  if (reg.notes) notesParsed = JSON.parse(reg.notes);
-                } catch {
-                  notesParsed = null;
-                }
+                  {/* Stacked State Team Entries */}
+                  <div className="flex-1 divide-y divide-slate-100">
+                    {stateGroup.items.map((reg) => {
+                      const isTarget = targetId === reg.id;
+                      const isPending = reg.status === 'PENDING_APPROVAL' || reg.status === 'PENDING';
+                      const isApproved = reg.status === 'APPROVED';
+                      const isRejected = reg.status === 'REJECTED' || reg.status === 'SUSPENDED' || reg.status === 'REVOKED';
+                      const isProcessing = processingId === reg.id;
+                      const effectiveAssignedState = assignedStateMap[reg.id] || reg.assignedState || reg.requestedState;
 
-                return (
-                  <div
-                    key={reg.id}
-                    id={`reg-${reg.id}`}
-                    className={`p-6 transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
-                      isTarget
-                        ? 'bg-sky-50/60 ring-2 ring-[#155AD1] border-l-4 border-[#155AD1]'
-                        : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="space-y-1.5 flex-1">
-                      {isTarget && (
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-100 text-[#093282] text-[11px] font-bold uppercase tracking-wider mb-1">
-                          <Sparkles className="w-3.5 h-3.5 text-[#155AD1]" />
-                          Target Application for Review
-                        </div>
-                      )}
+                      let notesParsed: any = null;
+                      try {
+                        if (reg.notes) notesParsed = JSON.parse(reg.notes);
+                      } catch {
+                        notesParsed = null;
+                      }
 
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-base font-bold text-slate-900">
-                          {reg.firstName} {reg.lastName}
-                        </span>
-                        {isPending && (
-                          <span className="bg-amber-100 text-amber-800 text-xs font-semibold px-2.5 py-0.5 rounded-full border border-amber-200">
-                            Pending Review
-                          </span>
-                        )}
-                        {isApproved && (
-                          <span className="bg-emerald-100 text-emerald-800 text-xs font-semibold px-2.5 py-0.5 rounded-full border border-emerald-200">
-                            Approved
-                          </span>
-                        )}
-                        {isRejected && (
-                          <span className="bg-rose-100 text-rose-800 text-xs font-semibold px-2.5 py-0.5 rounded-full border border-rose-200">
-                            {reg.status}
-                          </span>
-                        )}
-                        {reg.emailVerified ? (
-                          <span className="bg-sky-50 text-[#155AD1] text-xs font-medium px-2 py-0.5 rounded border border-sky-200 flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3" /> Email Verified
-                          </span>
-                        ) : (
-                          <span className="bg-slate-100 text-slate-600 text-xs font-medium px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1">
-                            <Clock className="w-3 h-3" /> Email Pending
-                          </span>
-                        )}
-                        {notesParsed?.adminNotifiedAt && (
-                          <span className="bg-blue-50 text-blue-700 text-[11px] font-medium px-2 py-0.5 rounded border border-blue-200 flex items-center gap-1">
-                            <Mail className="w-3 h-3" /> Admin Notified
-                          </span>
-                        )}
-                      </div>
+                      return (
+                        <div
+                          key={reg.id}
+                          id={`reg-${reg.id}`}
+                          className={`p-5 sm:p-6 transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
+                            isTarget
+                              ? 'bg-sky-50/60 ring-2 ring-[#155AD1] border-l-4 border-[#155AD1]'
+                              : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="space-y-1.5 flex-1">
+                            {isTarget && (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-100 text-[#093282] text-[11px] font-bold uppercase tracking-wider mb-1">
+                                <Sparkles className="w-3.5 h-3.5 text-[#155AD1]" />
+                                Target Application for Review
+                              </div>
+                            )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-y-1 gap-x-4 text-xs text-slate-600 pt-1">
-                        <div className="flex items-center gap-1.5">
-                          <Mail className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{reg.workEmail}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Building className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{reg.organization}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-[#155AD1]" />
-                          <span className="font-semibold text-slate-800">
-                            {reg.assignedState || reg.requestedState}
-                            {reg.assignedState && reg.assignedState !== reg.requestedState
-                              ? ` (requested: ${reg.requestedState})`
-                              : ''}
-                          </span>
-                        </div>
-                      </div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-base font-bold text-slate-900">
+                                {reg.firstName} {reg.lastName}
+                              </span>
+                              {isPending && (
+                                <span className="bg-amber-100 text-amber-800 text-xs font-semibold px-2.5 py-0.5 rounded-full border border-amber-200">
+                                  Pending Review
+                                </span>
+                              )}
+                              {isApproved && (
+                                <span className="bg-emerald-100 text-emerald-800 text-xs font-semibold px-2.5 py-0.5 rounded-full border border-emerald-200">
+                                  Approved
+                                </span>
+                              )}
+                              {isRejected && (
+                                <span className="bg-rose-100 text-rose-800 text-xs font-semibold px-2.5 py-0.5 rounded-full border border-rose-200">
+                                  {reg.status}
+                                </span>
+                              )}
+                              {reg.emailVerified ? (
+                                <span className="bg-sky-50 text-[#155AD1] text-xs font-medium px-2 py-0.5 rounded border border-sky-200 flex items-center gap-1">
+                                  <CheckCircle2 className="w-3 h-3" /> Email Verified
+                                </span>
+                              ) : (
+                                <span className="bg-slate-100 text-slate-600 text-xs font-medium px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1">
+                                  <Clock className="w-3 h-3" /> Email Pending
+                                </span>
+                              )}
+                              {notesParsed?.adminNotifiedAt && (
+                                <span className="bg-blue-50 text-blue-700 text-[11px] font-medium px-2 py-0.5 rounded border border-blue-200 flex items-center gap-1">
+                                  <Mail className="w-3 h-3" /> Admin Notified
+                                </span>
+                              )}
+                            </div>
 
-                      <div className="text-[11px] text-slate-400 pt-1">
-                        Applied: {new Date(reg.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
-                        {reg.approvedBy && (
-                          <span className="ml-3 font-medium text-slate-600">
-                            Approved by: {reg.approvedBy} ({reg.approvedAt ? new Date(reg.approvedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''})
-                          </span>
-                        )}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-1 gap-x-6 text-xs text-slate-600 pt-1">
+                              <div className="flex items-center gap-1.5">
+                                <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>{reg.workEmail}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <Building className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>{reg.organization}</span>
+                                {reg.assignedState && reg.assignedState !== reg.requestedState && (
+                                  <span className="text-[11px] text-slate-400 ml-1">
+                                    (requested: {reg.requestedState})
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="text-[11px] text-slate-400 pt-1">
+                              Applied: {new Date(reg.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                              {reg.approvedBy && (
+                                <span className="ml-3 font-medium text-slate-600">
+                                  Approved by: {reg.approvedBy} ({reg.approvedAt ? new Date(reg.approvedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''})
+                                </span>
+                              )}
                         {reg.revokedBy && (
                           <span className="ml-3 font-medium text-rose-700">
                             Revoked by: {reg.revokedBy} ({reg.revokedAt ? new Date(reg.revokedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''})
@@ -756,10 +895,29 @@ function RegistrationsReviewContent() {
                             <XCircle className="w-3.5 h-3.5" />
                             Reject
                           </Button>
+                          <Button
+                            onClick={() => handleDeleteRegistration(reg.id, reg.workEmail)}
+                            disabled={isProcessing}
+                            variant="secondary"
+                            className="text-slate-600 hover:bg-rose-50 hover:text-rose-700 border-slate-200 text-xs px-2.5 py-1.5 h-auto flex items-center gap-1"
+                            title="Remove / reset registration so this email can re-register"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Reset
+                          </Button>
                         </>
                       )}
                       {isApproved && (
                         <>
+                          <Button
+                            type="button"
+                            onClick={() => setTeamModalState(stateGroup.stateName)}
+                            variant="secondary"
+                            className="text-[#155AD1] hover:bg-sky-50 border-sky-200 text-xs px-3 py-1.5 h-auto flex items-center gap-1.5 font-semibold"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            View Team
+                          </Button>
                           <span className="text-xs font-semibold text-emerald-700 flex items-center gap-1 px-3 py-1 bg-emerald-50 rounded-lg border border-emerald-200">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Access Active
                           </span>
@@ -774,14 +932,59 @@ function RegistrationsReviewContent() {
                           </Button>
                         </>
                       )}
+                      {!isPending && !isApproved && (
+                        <>
+                          <select
+                            aria-label={`Reinstate state for ${reg.workEmail}`}
+                            value={effectiveAssignedState}
+                            onChange={(e) =>
+                              setAssignedStateMap((prev) => ({ ...prev, [reg.id]: e.target.value }))
+                            }
+                            className="px-2 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-800"
+                          >
+                            {INDIAN_STATES_AND_UTS.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            onClick={() => handleReinstate(reg.id, reg.workEmail, reg.requestedState)}
+                            disabled={isProcessing}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-3.5 py-1.5 h-auto flex items-center gap-1.5 shadow-xs font-semibold"
+                          >
+                            {isProcessing ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                            Reinstate Access
+                          </Button>
+                          <Button
+                            onClick={() => handleDeleteRegistration(reg.id, reg.workEmail)}
+                            disabled={isProcessing}
+                            variant="secondary"
+                            className="text-rose-700 hover:bg-rose-50 border-rose-200 text-xs px-3 py-1.5 h-auto flex items-center gap-1.5"
+                            title="Delete registration record and reset email so user can sign up or be invited again"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remove / Reset
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </div>
-                );
-              })}
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
           )}
         </div>
       </div>
+      <StateTeamModal
+        isOpen={Boolean(teamModalState)}
+        stateName={teamModalState}
+        coordinators={teamModalCoordinators}
+        onClose={() => setTeamModalState(null)}
+      />
     </AppShell>
   );
 }

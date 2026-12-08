@@ -187,7 +187,7 @@ describe('Google Sheet State Code Invitation Bridge & Security Controls', () => 
         await callBridge({
           recipientName: 'Valid Name',
           recipientEmail: 'valid@example.org',
-          assignedState: '027',
+          assignedState: '147',
         })
       ).status
     ).toBe(400);
@@ -237,7 +237,7 @@ describe('Google Sheet State Code Invitation Bridge & Security Controls', () => 
     const adminMail2 = MockEmailStore.getLastFor('ananya.roy@example.org');
     expect(adminMail1).toBeDefined();
     expect(adminMail2).toBeDefined();
-    expect(adminMail1?.subject).toContain('Security Alert');
+    expect(adminMail1?.subject).toBe('Notice: State Team invitation issued for Lakshadweep');
     expect(adminMail1?.text).not.toContain(recipientMail!.otp!);
     expect(adminMail1?.text).not.toContain(BRIDGE_SECRET);
     expect(adminMail1?.text).toContain('meera.joshi@example.org');
@@ -499,5 +499,488 @@ describe('Google Sheet State Code Invitation Bridge & Security Controls', () => 
     expect(resKnown.statusCode).toBe(200);
     expect(unknownElapsed).toBeGreaterThanOrEqual(105);
     expect(knownElapsed).toBeGreaterThanOrEqual(105);
+  });
+
+  it('supports Administration launch welcome preview, confirmed individualized dispatch, duplicate guard, and failure retry logging', async () => {
+    const { POST: leaderBridgePost } = await import('@/app/api/admin/leader-access/sheet-bridge/route');
+    const { MemoryWelcomeDeliveryStore, setWelcomeDeliveryStoreForTesting } = await import('@/lib/server/welcomeDeliveryStore');
+
+    process.env.ADMIN_PORTAL_ACCESS_CODE = '864';
+    process.env.APP_BASE_URL = 'https://childcare.allianceindia.org';
+    const deliveryStore = new MemoryWelcomeDeliveryStore();
+    setWelcomeDeliveryStoreForTesting(deliveryStore);
+
+    try {
+      // 1. Preview returns full Administration template with masked gate code, production link & recipient summary
+      const previewRes = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'preview',
+            targets: [
+              { email: 'rajiv.menon@example.org', id: 'lead-rajiv-menon' },
+              { email: 'ananya.roy@example.org', id: 'lead-ananya-roy' },
+            ],
+          }),
+        })
+      );
+      expect(previewRes.status).toBe(200);
+      const previewJson = await previewRes.json();
+      expect(previewJson.preview.signInUrl).toBe('https://childcare.allianceindia.org/leadership/login');
+      expect(previewJson.preview.recipients).toHaveLength(2);
+      expect(previewJson.preview.html).toContain('https://childcare.allianceindia.org/leadership/login');
+      expect(previewJson.preview.html).toContain('How to sign in as Administration');
+      expect(previewJson.preview.text).toContain('3-Digit Administration Code:');
+      // Never leak raw Admin gate code in preview HTTP JSON
+      expect(JSON.stringify(previewJson)).not.toContain('864');
+
+      // 2. Batch send requires explicit preview confirmation
+      const unconfirmedRes = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send',
+            targets: [{ email: 'ananya.roy@example.org', id: 'lead-ananya-roy' }],
+          }),
+        })
+      );
+      expect(unconfirmedRes.status).toBe(400);
+
+      // 3. Confirmed individualized dispatch sends one email per recipient with cadence 1->3->4 & Gate Code vs OTP guide
+      const sendRes = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send',
+            confirmedPreview: true,
+            targets: [
+              { email: 'rajiv.menon@example.org', id: 'lead-rajiv-menon' },
+              { email: 'ananya.roy@example.org', id: 'lead-ananya-roy' },
+            ],
+          }),
+        })
+      );
+      expect(sendRes.status).toBe(200);
+      const sendJson = await sendRes.json();
+      expect(sendJson.sentCount).toBe(2);
+      expect(JSON.stringify(sendJson)).not.toContain('864');
+
+      const mailRajiv = MockEmailStore.getLastFor('rajiv.menon@example.org');
+      const mailAnanya = MockEmailStore.getLastFor('ananya.roy@example.org');
+      expect(mailRajiv?.text).toContain('864');
+      expect(mailRajiv?.text).toContain('https://childcare.allianceindia.org/leadership/login');
+      expect(mailRajiv?.text).not.toContain('ananya.roy@example.org');
+      expect(mailAnanya?.text).not.toContain('rajiv.menon@example.org');
+
+      // 4. Duplicate send inside 24h window is skipped cleanly unless allowDuplicateResend=true
+      const dupRes = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send',
+            confirmedPreview: true,
+            targets: [{ email: 'ananya.roy@example.org', id: 'lead-ananya-roy' }],
+          }),
+        })
+      );
+      const dupJson = await dupRes.json();
+      expect(dupJson.sentCount).toBe(0);
+      expect(dupJson.skippedDuplicateCount).toBe(1);
+
+      // 5. Simulate provider failure + controlled retry logging increments attemptNumber without leaking secrets
+      process.env.EMAIL_PROVIDER = 'apps_script';
+      process.env.APPS_SCRIPT_WEBAPP_URL = 'https://script.google.com/macros/s/MOCK_DEPLOY/exec';
+      process.env.APPS_SCRIPT_DISPATCH_SECRET = 'mock-dispatch-secret-32-chars-ok';
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: false, error: 'SMTP_TEMP_ERROR' }), { status: 200 })
+      );
+
+      const failBatch = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send',
+            confirmedPreview: true,
+            allowDuplicateResend: true,
+            targets: [{ email: 'ananya.roy@example.org', id: 'lead-ananya-roy' }],
+          }),
+        })
+      );
+      const failJson = await failBatch.json();
+      expect(failJson.failedCount).toBe(1);
+      const failedDeliveryId = failJson.outcomes[0].deliveryId;
+
+      delete process.env.EMAIL_PROVIDER;
+      const retryRes = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send',
+            confirmedPreview: true,
+            retryDeliveryId: failedDeliveryId,
+            targets: [{ email: 'ananya.roy@example.org', id: 'lead-ananya-roy' }],
+          }),
+        })
+      );
+      const retryJson = await retryRes.json();
+      expect(retryJson.sentCount).toBe(1);
+      expect(retryJson.outcomes[0].attemptNumber).toBe(2);
+
+      const logRes = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({ actorEmail: 'rajiv.menon@example.org', action: 'delivery_log' }),
+        })
+      );
+      const logJson = await logRes.json();
+      expect(logJson.records.length).toBeGreaterThanOrEqual(4);
+      expect(JSON.stringify(logJson)).not.toContain('864');
+    } finally {
+      setWelcomeDeliveryStoreForTesting(null);
+    }
+  });
+
+  it('enforces State Team recipient association, blocks pending auto-approval & cross-state welcome sends, and uses /staff/state/<iso> links', async () => {
+    const { MemoryWelcomeDeliveryStore, setWelcomeDeliveryStoreForTesting } = await import('@/lib/server/welcomeDeliveryStore');
+    process.env.APP_BASE_URL = 'https://childcare.allianceindia.org';
+    const deliveryStore = new MemoryWelcomeDeliveryStore();
+    setWelcomeDeliveryStoreForTesting(deliveryStore);
+
+    try {
+      // Seed Approved MH coordinator, Pending MH applicant, and Approved JK coordinator
+      const mhApproved = await store.createStateTeamRegistration({
+        firstName: 'Kavita',
+        lastName: 'Patil',
+        workEmail: 'kavita.mh@example.org',
+        requestedState: 'Maharashtra',
+        organization: 'MH Partner',
+      });
+      await store.verifyStateTeamEmail('kavita.mh@example.org');
+      await store.approveStateTeamRegistration(mhApproved.id, 'rajiv.menon@example.org', 'Maharashtra');
+
+      await store.createStateTeamRegistration({
+        firstName: 'Pending',
+        lastName: 'User',
+        workEmail: 'pending.mh@example.org',
+        requestedState: 'Maharashtra',
+        organization: 'MH Partner',
+      });
+      await store.verifyStateTeamEmail('pending.mh@example.org');
+
+      const jkApproved = await store.createStateTeamRegistration({
+        firstName: 'Farooq',
+        lastName: 'Lone',
+        workEmail: 'farooq.jk@example.org',
+        requestedState: 'Jammu and Kashmir',
+        organization: 'JK Partner',
+      });
+      await store.verifyStateTeamEmail('farooq.jk@example.org');
+      await store.approveStateTeamRegistration(jkApproved.id, 'rajiv.menon@example.org', 'Jammu and Kashmir');
+
+      // 1. list_recipients for Maharashtra excludes JK and marks pending ineligible
+      const listRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'list_recipients',
+            assignedState: 'Maharashtra',
+          }),
+        })
+      );
+      const listJson = await listRes.json();
+      expect(listRes.status).toBe(200);
+      expect(listJson.stateGateCode).toBe('147');
+      expect(listJson.recipients.map((r: any) => r.email)).not.toContain('farooq.jk@example.org');
+      const pendingEntry = listJson.recipients.find((r: any) => r.email === 'pending.mh@example.org');
+      expect(pendingEntry.eligibleForWelcome).toBe(false);
+
+      // 2. Cross-state send attempt (JK coordinator under Maharashtra welcome) MUST be rejected with 403
+      const crossRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send_welcome',
+            assignedState: 'Maharashtra',
+            targetEmails: ['farooq.jk@example.org'],
+            confirmedPreview: true,
+          }),
+        })
+      );
+      expect(crossRes.status).toBe(403);
+      expect(MockEmailStore.getLastFor('farooq.jk@example.org')).toBeUndefined();
+
+      // 3. Pending applicant cannot be sent welcome email or auto-approved
+      const pendingSendRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send_welcome',
+            assignedState: 'Maharashtra',
+            targetEmails: ['pending.mh@example.org'],
+            confirmedPreview: true,
+          }),
+        })
+      );
+      expect(pendingSendRes.status).toBe(409);
+      const pendingAfter = await store.getStateTeamRegistrationByEmail('pending.mh@example.org');
+      expect(pendingAfter?.status).toBe('PENDING_APPROVAL');
+
+      // 4. Preview & Send approved Maharashtra coordinator welcome email
+      const previewRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'preview_welcome',
+            assignedState: 'Maharashtra',
+            targetEmails: ['kavita.mh@example.org'],
+          }),
+        })
+      );
+      expect(previewRes.status).toBe(200);
+      const previewJson = await previewRes.json();
+      expect(previewJson.preview.signInUrl).toBe('https://childcare.allianceindia.org/staff/state/mh');
+      expect(previewJson.preview.signInUrl).not.toContain('147');
+
+      const sendRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send_welcome',
+            assignedState: 'Maharashtra',
+            targetEmails: ['kavita.mh@example.org'],
+            confirmedPreview: true,
+          }),
+        })
+      );
+      expect(sendRes.status).toBe(200);
+      expect((await sendRes.json()).sentCount).toBe(1);
+      const sentMail = MockEmailStore.getLastFor('kavita.mh@example.org');
+      expect(sentMail?.html).toContain('147');
+      expect(sentMail?.html).toContain('https://childcare.allianceindia.org/staff/state/mh');
+      expect(sentMail?.text).toContain('3-Digit State Gate Code (Maharashtra): 147');
+      // Verify simplified lightweight table email layout without VML clutter
+      expect(sentMail?.html).toContain('role="presentation"');
+      expect(sentMail?.html).toContain('How to open your Maharashtra portal');
+      expect(sentMail?.html).not.toContain('v:roundrect');
+
+      // 5. Direct email entered in State Team email input bar receives personalized warm welcome + Gate Code without auto-approval
+      const directPreviewRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'preview_welcome',
+            assignedState: 'Maharashtra',
+            targetEmails: ['fresh.coordinator@allianceindia.org'],
+            recipientNames: { 'fresh.coordinator@allianceindia.org': 'Dr. Meera Joshi' },
+          }),
+        })
+      );
+      expect(directPreviewRes.status).toBe(200);
+      const directPreviewJson = await directPreviewRes.json();
+      expect(directPreviewJson.preview.recipients[0].sourceStatus).toBe('DIRECT_WELCOME');
+      expect(directPreviewJson.preview.html).toContain('Dr. Meera Joshi');
+      expect(directPreviewJson.preview.html).toContain('147');
+
+      const directSendRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'send_welcome',
+            assignedState: 'Maharashtra',
+            targetEmails: ['fresh.coordinator@allianceindia.org'],
+            recipientNames: { 'fresh.coordinator@allianceindia.org': 'Dr. Meera Joshi' },
+            confirmedPreview: true,
+          }),
+        })
+      );
+      expect(directSendRes.status).toBe(200);
+      const freshMail = MockEmailStore.getLastFor('fresh.coordinator@allianceindia.org');
+      expect(freshMail?.text).toContain('Dear Dr. Meera Joshi');
+      expect(freshMail?.text).toContain('147');
+      expect(freshMail?.text).toContain('https://childcare.allianceindia.org/staff/state/mh');
+      // Must never auto-approve un-invited recipient
+      const freshReg = await store.getStateTeamRegistrationByEmail('fresh.coordinator@allianceindia.org');
+      expect(freshReg).toBeNull();
+    } finally {
+      setWelcomeDeliveryStoreForTesting(null);
+    }
+  });
+
+  it('provisions new Programme Administrators (add_admin) & approves new State Team Members with exact App Signup fields (add_member)', async () => {
+    const { POST: leaderBridgePost } = await import('@/app/api/admin/leader-access/sheet-bridge/route');
+    const { MemoryWelcomeDeliveryStore, setWelcomeDeliveryStoreForTesting } = await import('@/lib/server/welcomeDeliveryStore');
+    const { getLeaderAuthStore } = await import('@/lib/server/leaderAuthStore');
+
+    process.env.ADMIN_PORTAL_ACCESS_CODE = '132';
+    process.env.APP_BASE_URL = 'https://childcare.allianceindia.org';
+    const deliveryStore = new MemoryWelcomeDeliveryStore();
+    setWelcomeDeliveryStoreForTesting(deliveryStore);
+
+    try {
+      // 1. Add new Programme Administrator via Sheet bridge
+      const addAdminRes = await leaderBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/leader-access/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'add_admin',
+            fullName: 'Dr. Kavita Rao',
+            email: 'kavita.rao@allianceindia.org',
+            title: 'National Surveillance Advisor',
+            sendWelcomeEmail: true,
+          }),
+        })
+      );
+      expect(addAdminRes.status).toBe(201);
+      const addAdminJson = await addAdminRes.json();
+      expect(addAdminJson.administrator.email).toBe('kavita.rao@allianceindia.org');
+      expect(JSON.stringify(addAdminJson)).not.toContain('132');
+
+      const storedLeader = await getLeaderAuthStore().getLeaderIdentityByEmail('kavita.rao@allianceindia.org');
+      expect(storedLeader?.isActive).toBe(true);
+      expect(storedLeader?.name).toBe('Dr. Kavita Rao');
+
+      const adminMail = MockEmailStore.getLastFor('kavita.rao@allianceindia.org');
+      expect(adminMail?.text).toContain('132');
+      expect(adminMail?.text).toContain('Dear Dr. Kavita Rao');
+
+      // 2. Add new State Team Coordinator using exact App Signup details (email, firstName, lastName, state, organization)
+      const addStateRes = await sheetBridgePost(
+        new NextRequest('http://localhost:3000/api/admin/state-team-invitations/sheet-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-invitation-bridge-secret': BRIDGE_SECRET },
+          body: JSON.stringify({
+            actorEmail: 'rajiv.menon@example.org',
+            action: 'add_member',
+            workEmail: 'rohit.deshmukh@allianceindia.org',
+            firstName: 'Rohit',
+            lastName: 'Deshmukh',
+            assignedState: 'Maharashtra',
+            organization: 'Alliance India MH',
+            dispatchMode: 'approve_and_welcome',
+          }),
+        })
+      );
+      expect(addStateRes.status).toBe(201);
+      const addStateJson = await addStateRes.json();
+      expect(addStateJson.memberStatus).toBe('APPROVED');
+      expect(addStateJson.stateGateCode).toBe('147');
+      expect(addStateJson.emailDispatched).toBe(true);
+
+      const savedReg = await store.getStateTeamRegistrationByEmail('rohit.deshmukh@allianceindia.org');
+      expect(savedReg?.status).toBe('APPROVED');
+      expect(savedReg?.firstName).toBe('Rohit');
+      expect(savedReg?.organization).toBe('Alliance India MH');
+      expect(savedReg?.assignedState).toBe('Maharashtra');
+
+      const stateMail = MockEmailStore.getLastFor('rohit.deshmukh@allianceindia.org');
+      expect(stateMail?.html).toContain('147');
+      expect(stateMail?.html).toContain('https://childcare.allianceindia.org/staff/state/mh');
+    } finally {
+      setWelcomeDeliveryStoreForTesting(null);
+    }
+  });
+
+  it('extracts sanitized data.message when Apps Script gateway returns message without error field', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          status: 'error',
+          success: false,
+          code: 'UPSTREAM_UNAVAILABLE',
+          message: 'Server concurrency lock busy. Please retry.',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const provider = new AppsScriptEmailProvider(
+      'https://script.google.com/macros/s/MOCK_DEPLOY/exec',
+      'mock-dispatch-secret-32-chars-ok'
+    );
+    const res = await provider.sendEmail({
+      to: 'recipient@example.org',
+      subject: 'Invite',
+      html: '<p>Test</p>',
+      text: 'Test',
+      otp: 'ALN-MH-2345-6789',
+      action: 'send_transactional_email',
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Server concurrency lock busy. Please retry.');
+  });
+
+  it('Zero-free State PIN copy: uses dynamic Administration heart cadence in Admin email and teaches Numbered Heart (1->4->7) + Direct Link (147) in State Team emails with zero Staff Access wording', async () => {
+    const { buildAdministrationWelcomeEmail, buildStateTeamWelcomeEmail } = await import(
+      '@/lib/server/welcomeEmailTemplates'
+    );
+
+    const adminEmail = buildAdministrationWelcomeEmail({
+      recipientName: 'Farid Sayyed',
+      recipientEmail: 'farid@allianceindia.org',
+      accessCode: '132',
+      baseUrlOverride: 'https://childcare.allianceindia.org',
+    });
+    expect(adminEmail.text).toContain('Tap the heart 1 -> 3 -> 2 (pause ~1s between digits) to open Administration sign-in.');
+    expect(adminEmail.html).toContain('1 &rarr; 3 &rarr; 2');
+    expect(adminEmail.html).not.toContain('without opening Staff Access');
+
+    for (const mode of ['welcome', 'approval', 'invitation'] as const) {
+      const stateEmail = buildStateTeamWelcomeEmail({
+        recipientName: 'State Coordinator',
+        recipientEmail: 'coord.mh@example.org',
+        assignedState: 'Maharashtra',
+        baseUrlOverride: 'https://childcare.allianceindia.org',
+        mode,
+        plainInviteCode: mode === 'invitation' ? 'ALN-MH-2026-XYZ9' : undefined,
+        expiresAtIso: '2026-12-04T12:00:00Z',
+      });
+
+      expect(stateEmail.stateGateCode).toBe('147');
+      expect(stateEmail.signInUrl).toContain('https://childcare.allianceindia.org/staff/state/mh');
+      expect(stateEmail.text).toContain('Tap 1 -> 4 -> 7');
+      expect(stateEmail.text).toContain('enter your three-digit State Gate Code (for Maharashtra: 147)');
+      expect(stateEmail.html).toContain('1 &rarr; 4 &rarr; 7');
+      expect(stateEmail.html).toContain('<strong>147</strong>');
+      expect(stateEmail.html).not.toContain('027');
+      expect(stateEmail.text).not.toContain('027');
+      for (const forbidden of [
+        'open Staff Access in the portal top bar',
+        'click Staff Access in the top bar',
+        'Staff Access',
+      ]) {
+        expect(stateEmail.html.toLowerCase()).not.toContain(forbidden.toLowerCase());
+        expect(stateEmail.text.toLowerCase()).not.toContain(forbidden.toLowerCase());
+      }
+    }
   });
 });

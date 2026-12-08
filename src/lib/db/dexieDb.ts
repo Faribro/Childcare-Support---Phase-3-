@@ -28,12 +28,24 @@ export interface SignatureAttachment {
   caregiverRelationship: string;
 }
 
+export interface StoredCopilotThread {
+  threadId: string;
+  userId: string;
+  scopeSignature: string;
+  title: string;
+  pinned: boolean;
+  messages: unknown[];
+  updatedAt: string;
+  createdAt: string;
+}
+
 export class ChildcareDatabase extends Dexie {
   drafts!: Table<AssessmentRecord, number>;
   syncQueue!: Table<SyncQueueItem, number>;
   referenceBeneficiaries!: Table<ReferenceBeneficiary, string>;
   auditLogs!: Table<AuditEvent, number>;
   signatureAttachments!: Table<SignatureAttachment, string>;
+  copilotThreads!: Table<StoredCopilotThread, string>;
 
   constructor() {
     super('AllianceChildcareDB');
@@ -58,6 +70,15 @@ export class ChildcareDatabase extends Dexie {
       referenceBeneficiaries: 'artNumber, childName, district',
       auditLogs: '++id, timestamp, eventType, targetUuid',
       signatureAttachments: 'submissionUuid, capturedAt',
+    });
+
+    this.version(4).stores({
+      drafts: '++id, uuid, clientSubmissionId, remoteSubmissionId, version, stepIndex, updatedAt, syncStatus, [demographics.artNumber]',
+      syncQueue: '++id, submissionUuid, idempotencyKey, operationType, status, expectedVersion, retryCount, nextRetryTimestamp, [status+nextRetryTimestamp]',
+      referenceBeneficiaries: 'artNumber, childName, district',
+      auditLogs: '++id, timestamp, eventType, targetUuid',
+      signatureAttachments: 'submissionUuid, capturedAt',
+      copilotThreads: 'threadId, userId, scopeSignature, pinned, updatedAt, [userId+updatedAt]',
     });
   }
 }
@@ -109,8 +130,38 @@ export async function clearAllLocalData(): Promise<void> {
   await db.syncQueue.clear();
   await db.auditLogs.clear();
   await db.signatureAttachments.clear();
+  if (db.copilotThreads) {
+    await db.copilotThreads.clear();
+  }
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     localStorage.removeItem('childcare_supervisor_cache_v1');
+  }
+}
+
+export async function saveCopilotThread(thread: StoredCopilotThread): Promise<void> {
+  if (!db.copilotThreads) return;
+  await db.copilotThreads.put(thread);
+}
+
+export async function listCopilotThreadsForUser(
+  userId: string,
+  scopeSignature: string
+): Promise<StoredCopilotThread[]> {
+  if (!db.copilotThreads || !userId) return [];
+  const all = await db.copilotThreads.toArray();
+  return all
+    .filter((t) => t.userId === userId && t.scopeSignature === scopeSignature)
+    .sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+}
+
+export async function deleteCopilotThread(threadId: string, userId: string): Promise<void> {
+  if (!db.copilotThreads) return;
+  const existing = await db.copilotThreads.get(threadId);
+  if (existing && existing.userId === userId) {
+    await db.copilotThreads.delete(threadId);
   }
 }
 

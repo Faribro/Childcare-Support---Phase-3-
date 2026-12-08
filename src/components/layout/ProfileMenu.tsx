@@ -16,8 +16,10 @@ import {
   Sparkles,
   Activity,
   TableProperties,
+  Users,
 } from 'lucide-react';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import { hasHeartGateUnlocked, HEART_GATE_UNLOCKED_EVENT } from '@/lib/auth/heartGate';
 import { useSubmissionSummary } from '@/hooks/useSubmissionSummary';
 import { platformRegistry } from '@/lib/platform/platformRegistry';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
@@ -43,6 +45,7 @@ export function ProfileMenu() {
   const [isOpen, setIsOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [fieldProfile, setFieldProfile] = useState<FieldUserProfile | null>(null);
+  const [heartGateUnlocked, setHeartGateUnlocked] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -53,6 +56,7 @@ export function ProfileMenu() {
   // Ensure client-side hydration match
   useEffect(() => {
     setIsMounted(true);
+    setHeartGateUnlocked(hasHeartGateUnlocked());
     if (typeof window !== 'undefined') {
       try {
         const stored = localStorage.getItem('field_user_profile');
@@ -60,8 +64,11 @@ export function ProfileMenu() {
           setFieldProfile(JSON.parse(stored));
         }
       } catch (_) {}
+      const syncHeartGate = () => setHeartGateUnlocked(hasHeartGateUnlocked());
+      window.addEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
+      return () => window.removeEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
     }
-  }, []);
+  }, [isUnlocked]);
 
   // Close on Escape or click outside
   useEffect(() => {
@@ -89,7 +96,7 @@ export function ProfileMenu() {
     fieldProfile &&
       (fieldProfile.id ||
         fieldProfile.googleEmail ||
-        (fieldProfile.name && fieldProfile.name !== 'Field Caseworker'))
+        (fieldProfile.name && fieldProfile.name !== 'Field Worker'))
   );
   const isLoggedIn = Boolean(
     isSupervisorUser || (user?.isVerified && user?.name) || hasFieldProfile
@@ -101,7 +108,7 @@ export function ProfileMenu() {
     ? fieldProfile?.name ||
       `${fieldProfile?.firstName || ''} ${fieldProfile?.lastName || ''}`.trim() ||
       user?.name ||
-      'Field Caseworker'
+      'Field Worker'
     : '';
 
   const userRoleBadge = isSupervisorUser
@@ -111,7 +118,7 @@ export function ProfileMenu() {
       ? 'Administrator'
       : 'State Reviewer'
     : hasFieldProfile
-    ? 'Field Caseworker'
+    ? 'Field Worker'
     : 'Not Signed In';
 
   const handleSignOutClick = () => {
@@ -376,9 +383,21 @@ export function ProfileMenu() {
                   <TableProperties className="w-4 h-4 text-[#155AD1]" />
                   <span>Beneficiary Linelist</span>
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsOpen(false);
+                    router.push('/supervisor/field-workers');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-sky-50 hover:text-[#093282] rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Users className="w-4 h-4 text-[#155AD1]" />
+                  <span>Field Workers Directory</span>
+                </button>
               </>
             ) : (
-              /* Field Caseworker Switch/Restore */
+              /* Field Worker Switch/Restore */
               <button
                 type="button"
                 role="menuitem"
@@ -398,7 +417,7 @@ export function ProfileMenu() {
               </button>
             )}
 
-            {!isLoggedIn && (
+            {!isLoggedIn && heartGateUnlocked && (
               <button
                 type="button"
                 role="menuitem"

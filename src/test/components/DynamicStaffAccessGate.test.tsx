@@ -13,7 +13,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { AnimatedHeartUnlock } from '@/components/ui/AnimatedHeartUnlock';
 import { EvaluationLoginModal } from '@/components/auth/EvaluationLoginModal';
+import { CompactMasthead } from '@/components/layout/CompactMasthead';
 import { LeadershipOtpFlow } from '@/components/auth/LeadershipOtpFlow';
+import { StateTeamPortalPageClient } from '@/components/auth/StateTeamPortalPageClient';
 
 const mockPush = vi.fn();
 
@@ -32,59 +34,81 @@ describe('Dynamic Staff Access Gate UI Flows', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
   });
 
-  it('AnimatedHeartUnlock rejects double-clicks and stale inter-tap delays (>900ms), requiring 3 rapid taps even when unlocked', () => {
+  it('AnimatedHeartUnlock rejects arbitrary rapid taps (3, 5, 10 taps), never opens Staff Access modal, and resets invalid sequences', async () => {
     vi.useFakeTimers();
     const events: CustomEvent[] = [];
     const listener = (e: Event) => events.push(e as CustomEvent);
     window.addEventListener('child_nutrition:open_login_modal', listener);
 
-    render(<AnimatedHeartUnlock />);
-    const heart = screen.getByRole('button', { name: /Staff Access/i });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ status: 'error', message: 'Invalid sequence' }),
+    } as Response);
 
-    // Single stray click, wait >900ms, then double-click -> must NOT trigger
+    render(<AnimatedHeartUnlock />);
+    const heart = screen.getByTestId('numbered-heart-trigger');
+
+    // Arbitrary 3 rapid clicks must NOT open Staff Access modal or verify immediately
     fireEvent.click(heart, { button: 0 });
-    act(() => {
-      vi.advanceTimersByTime(950);
-    });
     fireEvent.click(heart, { button: 0 });
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
     fireEvent.click(heart, { button: 0 });
     expect(events).toHaveLength(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Wait >900ms for reset, then perform 3 rapid consecutive clicks
-    act(() => {
-      vi.advanceTimersByTime(1000);
+    // Wait 900ms (locks slot 1 as 3), wait >6000ms idle timeout -> sequence resets cleanly
+    await act(async () => {
+      vi.advanceTimersByTime(900);
     });
-    fireEvent.click(heart, { button: 0 });
-    act(() => {
-      vi.advanceTimersByTime(150);
+    await act(async () => {
+      vi.advanceTimersByTime(6100);
     });
-    fireEvent.click(heart, { button: 0 });
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
-    fireEvent.click(heart, { button: 0 });
-    expect(events).toHaveLength(1);
-    expect(events[0].detail).toEqual({ source: 'heart', requireAccessCodeGate: true });
+    expect(screen.getByTestId('heart-sequence-badge').textContent).toBe('0·-·-');
+    expect(events).toHaveLength(0);
 
-    // Immediate 4th stray click must NOT fire another open event
-    fireEvent.click(heart, { button: 0 });
-    expect(events).toHaveLength(1);
+    // 10 rapid taps in one slot resets as wrong without hitting server or opening modal
+    for (let i = 0; i < 10; i++) {
+      fireEvent.click(heart, { button: 0 });
+    }
+    expect(screen.getByTestId('heart-sequence-badge').textContent).toBe('✕');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(events).toHaveLength(0);
+
+    // Wait 900ms wrong-feedback reset -> back to 0·-·-
+    await act(async () => {
+      vi.advanceTimersByTime(950);
+    });
+    expect(screen.getByTestId('heart-sequence-badge').textContent).toBe('0·-·-');
+
+    // Invalid 3-digit sequence (e.g., 2->2->2) submits to gate and rejects cleanly without navigation or modal
+    for (let s = 0; s < 3; s++) {
+      fireEvent.click(heart, { button: 0 });
+      fireEvent.click(heart, { button: 0 });
+      await act(async () => {
+        vi.advanceTimersByTime(900);
+      });
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(events).toHaveLength(0);
 
     window.removeEventListener('child_nutrition:open_login_modal', listener);
   });
 
-  it('AnimatedHeartUnlock still requires 3 taps even when evaluation session is already unlocked', () => {
+  it('AnimatedHeartUnlock displays active indicator when session unlocked while never firing generic modal on taps', () => {
     localStorage.setItem('child_nutrition_evaluation_unlocked', 'true');
     localStorage.setItem(
       'child_nutrition:user_session_v1',
@@ -103,22 +127,37 @@ describe('Dynamic Staff Access Gate UI Flows', () => {
     window.addEventListener('child_nutrition:open_login_modal', listener);
 
     render(<AnimatedHeartUnlock />);
-    const heart = screen.getByRole('button', { name: /Staff Access/i });
+    const heart = screen.getByRole('button', { name: /Administration Portal Active/i });
+    expect(screen.getByTestId('heart-sequence-badge').textContent).toBe('✓');
 
-    // 1st and 2nd click (double click) must NOT open modal even when unlocked
+    fireEvent.click(heart, { button: 0 });
     fireEvent.click(heart, { button: 0 });
     fireEvent.click(heart, { button: 0 });
     expect(events).toHaveLength(0);
 
-    // 3rd tap opens it with requireAccessCodeGate=false
-    fireEvent.click(heart, { button: 0 });
-    expect(events).toHaveLength(1);
-    expect(events[0].detail).toEqual({ source: 'heart', requireAccessCodeGate: false });
-
     window.removeEventListener('child_nutrition:open_login_modal', listener);
   });
 
-  it('EvaluationLoginModal with requireAccessCodeGate shows dynamic State header and locks State Team UI on PIN 027', async () => {
+  it('Enforces Heart Gate before any generic PIN modal: Staff Access button is disabled and requireAccessCodeGate is blocked until Heart unlocks', async () => {
+    window.sessionStorage.clear();
+    render(<CompactMasthead />);
+
+    const lockedBtn = screen.getByRole('button', { name: /Staff Access Locked/i }) as HTMLButtonElement;
+    expect(lockedBtn.disabled).toBe(true);
+    fireEvent.click(lockedBtn);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText(/Enter State Code or Administration Code/i)).toBeNull();
+
+    // Even if EvaluationLoginModal is rendered directly with requireAccessCodeGate=true without heart unlock,
+    // the generic PIN form never renders until csc_admin_gate_token is unlocked via Heart.
+    render(<EvaluationLoginModal isOpen={true} onClose={vi.fn()} requireAccessCodeGate={true} />);
+    expect(screen.getByTestId('heart-gate-locked-notice')).toBeDefined();
+    expect(screen.queryByText(/Enter State Code or Administration Code/i)).toBeNull();
+    expect(screen.queryByLabelText(/State PIN or Administration Access Code/i)).toBeNull();
+  });
+
+  it('EvaluationLoginModal with requireAccessCodeGate shows dynamic State header and locks State Team UI on PIN 147 once Heart gate unlocked', async () => {
+    window.sessionStorage.setItem('csc_admin_gate_token', 'heart.unlocked.gate.token');
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
       if (typeof url === 'string' && url.includes('/api/auth/staff-access/gate')) {
         return {
@@ -128,6 +167,7 @@ describe('Dynamic Staff Access Gate UI Flows', () => {
             mode: 'state_team',
             data: {
               state: 'Maharashtra',
+              stateGateCode: '147',
               lgdNumericCode: '027',
               isoCode: 'IN-MH',
             },
@@ -140,18 +180,18 @@ describe('Dynamic Staff Access Gate UI Flows', () => {
     render(<EvaluationLoginModal isOpen={true} onClose={vi.fn()} requireAccessCodeGate={true} />);
 
     expect(screen.getByText('Staff Access')).toBeDefined();
-    expect(screen.getByText(/Enter State Code or Administration Code/i)).toBeDefined();
+    expect(screen.queryByText(/Enter State Code or Administration Code/i)).toBeNull();
     expect(screen.queryByRole('tab', { name: /Administration/i })).toBeNull();
 
     const codeInput = screen.getByLabelText(/State PIN or Administration Access Code/i);
-    fireEvent.change(codeInput, { target: { value: '027' } });
+    fireEvent.change(codeInput, { target: { value: '147' } });
     fireEvent.click(screen.getByRole('button', { name: /Unlock Staff Access/i }));
 
     await waitFor(() => {
       expect(screen.getByText('Staff Access — Maharashtra')).toBeDefined();
     });
 
-    expect(screen.getByText(/Maharashtra State Team • PIN 027/i)).toBeDefined();
+    expect(screen.queryByText(/Maharashtra State Team • PIN 147/i)).toBeNull();
     expect(screen.queryByRole('tab', { name: /Administration/i })).toBeNull();
     expect(screen.getByRole('tab', { name: /Sign in with email OTP/i })).toBeDefined();
 
@@ -161,9 +201,10 @@ describe('Dynamic Staff Access Gate UI Flows', () => {
     expect(screen.queryByRole('combobox')).toBeNull();
   });
 
-  it('EvaluationLoginModal stores gateToken in sessionStorage and redirects to /leadership/login?gate=1 on Administration gate code', async () => {
+  it('EvaluationLoginModal stores gateToken in sessionStorage and redirects to /leadership/login?gate=1 on Administration gate code once Heart gate unlocked', async () => {
     const onClose = vi.fn();
     window.sessionStorage.clear();
+    window.sessionStorage.setItem('csc_admin_gate_token', 'heart.unlocked.gate.token');
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
       if (typeof url === 'string' && url.includes('/api/auth/staff-access/gate')) {
         return {
@@ -375,6 +416,102 @@ describe('Dynamic Staff Access Gate UI Flows', () => {
 
     await waitFor(() => {
       expect(window.sessionStorage.getItem('csc_admin_gate_token')).toBeNull();
+    });
+  });
+
+  it('StateTeamPortalPageClient enforces dedicated State Gate Code before revealing Maharashtra OTP/Signup form and attaches X-State-Gate', async () => {
+    const fetchCalls: Array<{ url: string; headers?: Record<string, string>; body?: any }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any, init?: RequestInit) => {
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+      fetchCalls.push({
+        url: String(url),
+        headers: init?.headers as Record<string, string>,
+        body: parsedBody,
+      });
+
+      if (String(url).includes('/api/auth/staff-access/gate')) {
+        if (parsedBody?.code === '147' && parsedBody?.expectedState === 'Maharashtra') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'success',
+              mode: 'state_team',
+              stateGateToken: 'mh.signed.state.token',
+              data: {
+                state: 'Maharashtra',
+                stateGateCode: '147',
+                lgdNumericCode: '027',
+                isoCode: 'MH',
+                stateGateToken: 'mh.signed.state.token',
+              },
+            }),
+          } as Response;
+        }
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({
+            status: 'error',
+            message: 'That code belongs to a different state.',
+          }),
+        } as Response;
+      }
+
+      if (String(url).includes('/api/auth/state-team/login-otp/request')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'success', message: 'Verification code sent.' }),
+        } as Response;
+      }
+
+      return { ok: false, status: 404, json: async () => ({}) } as Response;
+    });
+
+    const { container } = render(
+      <StateTeamPortalPageClient canonicalStateName="Maharashtra" stateIsoCode="MH" />
+    );
+
+    // Must NOT contain state PIN or expose StateTeamAuthFlow before gate verification
+    expect(container.innerHTML).not.toContain('147');
+    expect(screen.queryByLabelText(/Official Email Address/i)).toBeNull();
+
+    // Entering another state's PIN (111) fails and leaves flow locked
+    const gateInput = screen.getByLabelText(/Maharashtra 3-Digit State Gate Code/i);
+    fireEvent.change(gateInput, { target: { value: '111' } });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock Maharashtra Sign-In/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/That code belongs to a different state/i)).toBeDefined();
+    });
+    expect(screen.queryByLabelText(/Official Email Address/i)).toBeNull();
+
+    // Entering valid 147 stores csc_state_gate_token and unlocks locked Maharashtra StateTeamAuthFlow
+    fireEvent.change(gateInput, { target: { value: '147' } });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock Maharashtra Sign-In/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Maharashtra Gate Verified/i)).toBeDefined();
+    });
+    expect(window.sessionStorage.getItem('csc_state_gate_token')).toBe('mh.signed.state.token');
+
+    // Sending OTP attaches X-State-Gate header + expectedState='Maharashtra'
+    const emailInput = screen.getByLabelText(/Official Email Address/i);
+    fireEvent.change(emailInput, { target: { value: 'coord.mh@example.org' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sign in with email OTP/i }));
+
+    await waitFor(() => {
+      const otpCall = fetchCalls.find((c) => c.url.includes('/api/auth/state-team/login-otp/request'));
+      expect(otpCall).toBeDefined();
+      expect(otpCall!.headers?.['X-State-Gate']).toBe('mh.signed.state.token');
+      expect(otpCall!.body).toEqual(
+        expect.objectContaining({
+          workEmail: 'coord.mh@example.org',
+          expectedState: 'Maharashtra',
+          requestId: expect.any(String),
+        })
+      );
     });
   });
 });

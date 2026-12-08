@@ -5,7 +5,8 @@ import { INDIAN_STATES_AND_UTS } from '@/lib/constants/indianStates';
 import { getDistrictsForState, validatePinCodeMatch } from '@/lib/constants/indianDistricts';
 import { lookupPincodeAsync, preloadPincodeDirectory } from '@/lib/constants/pincodeDirectory';
 import { LocationFetchButton, type LocationResult } from '@/components/ui/LocationFetchButton';
-import { Phone, Building2, AlertCircle } from 'lucide-react';
+import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
+import { Building2, AlertCircle } from 'lucide-react';
 
 export interface AddressFormData {
   residenceType: 'Owned' | 'Rented' | 'Others' | '';
@@ -17,7 +18,7 @@ export interface AddressFormData {
   state: string;
   district: string;
   pinCode: string;
-  contactNumber: string;
+  contactNumber?: string;
   noPhoneAvailable?: boolean;
   alternateContactNumber?: string;
 }
@@ -26,15 +27,20 @@ interface BilingualAddressBlockProps {
   data: AddressFormData;
   onChange: (updates: Partial<AddressFormData>) => void;
   errors?: Record<string, string | undefined>;
+  /** When set (e.g. worker's assigned state), State / UT is pre-filled and locked against manual, GPS, or PIN edits. */
+  lockedState?: string;
 }
 
 export function BilingualAddressBlock({
   data,
   onChange,
   errors = {},
+  lockedState,
 }: BilingualAddressBlockProps) {
   const [autoFilledFields, setAutoFilledFields] = useState<Set<string>>(new Set());
   const [pinCodeWarning, setPinCodeWarning] = useState<string | null>(null);
+  const canonicalLockedState = lockedState ? (canonicalizeStateName(lockedState) || lockedState) : '';
+  const effectiveState = canonicalLockedState || data.state;
   const latestPinRef = useRef<string>(data.pinCode || '');
   const latestDataRef = useRef<AddressFormData>(data);
   latestDataRef.current = data;
@@ -44,7 +50,7 @@ export function BilingualAddressBlock({
   }, []);
 
   // Available districts for the currently selected state
-  const rawAvailableDistricts = data.state ? getDistrictsForState(data.state) : [];
+  const rawAvailableDistricts = effectiveState ? getDistrictsForState(effectiveState) : [];
   const availableDistricts =
     data.district && rawAvailableDistricts.length > 0 && !rawAvailableDistricts.includes(data.district)
       ? [data.district, ...rawAvailableDistricts]
@@ -56,19 +62,23 @@ export function BilingualAddressBlock({
     const updates: Partial<AddressFormData> = {};
 
     if (stage === 'postal') {
+      const partialCanonicalState = partial.state ? (canonicalizeStateName(partial.state) || partial.state) : '';
+      const canFillLockedStateDistrict =
+        !canonicalLockedState || !partialCanonicalState || partialCanonicalState === canonicalLockedState;
+
       if (partial.pinCode) {
         updates.pinCode = partial.pinCode;
         newlyFilled.add('pinCode');
       }
-      if (partial.state) {
+      if (partial.state && !canonicalLockedState) {
         updates.state = partial.state;
         newlyFilled.add('state');
       }
-      if (partial.district) {
+      if (partial.district && canFillLockedStateDistrict) {
         updates.district = partial.district;
         newlyFilled.add('district');
       }
-      if (partial.talukMandalBlock) {
+      if (partial.talukMandalBlock && canFillLockedStateDistrict) {
         updates.talukMandalBlock = partial.talukMandalBlock;
         newlyFilled.add('talukMandalBlock');
       }
@@ -99,12 +109,15 @@ export function BilingualAddressBlock({
   const handleLocationFetched = (geo: LocationResult) => {
     const newlyFilled = new Set<string>();
     const updates: Partial<AddressFormData> = {};
+    const geoCanonicalState = geo.state ? (canonicalizeStateName(geo.state) || geo.state) : '';
+    const matchesLockedState =
+      !canonicalLockedState || !geoCanonicalState || geoCanonicalState === canonicalLockedState;
 
-    if (geo.state && !data.state) {
+    if (geo.state && !canonicalLockedState && !data.state) {
       updates.state = geo.state;
       newlyFilled.add('state');
     }
-    if (geo.district && !data.district) {
+    if (geo.district && !data.district && matchesLockedState) {
       updates.district = geo.district;
       newlyFilled.add('district');
     }
@@ -116,7 +129,7 @@ export function BilingualAddressBlock({
       updates.villageCity = geo.villageCity;
       newlyFilled.add('villageCity');
     }
-    if (geo.talukMandalBlock && !data.talukMandalBlock) {
+    if (geo.talukMandalBlock && !data.talukMandalBlock && matchesLockedState) {
       updates.talukMandalBlock = geo.talukMandalBlock;
       newlyFilled.add('talukMandalBlock');
     }
@@ -140,8 +153,8 @@ export function BilingualAddressBlock({
     onChange({ pinCode: val });
 
     if (val.length === 6) {
-      if (data.state) {
-        const match = validatePinCodeMatch(val, data.state);
+      if (effectiveState) {
+        const match = validatePinCodeMatch(val, effectiveState);
         setPinCodeWarning(!match.valid && match.message ? match.message : null);
       }
 
@@ -151,16 +164,19 @@ export function BilingualAddressBlock({
         const current = latestDataRef.current;
         const updates: Partial<AddressFormData> = {};
         const newlyFilled: string[] = [];
+        const resolvedCanonicalState = resolved.state ? (canonicalizeStateName(resolved.state) || resolved.state) : '';
+        const pinMatchesLockedState =
+          !canonicalLockedState || !resolvedCanonicalState || resolvedCanonicalState === canonicalLockedState;
 
-        if (resolved.state && !current.state) {
+        if (resolved.state && !canonicalLockedState && !current.state) {
           updates.state = resolved.state;
           newlyFilled.push('state');
         }
-        if (resolved.district && !current.district) {
+        if (resolved.district && !current.district && pinMatchesLockedState) {
           updates.district = resolved.district;
           newlyFilled.push('district');
         }
-        if (resolved.taluk && !current.talukMandalBlock) {
+        if (resolved.taluk && !current.talukMandalBlock && pinMatchesLockedState) {
           updates.talukMandalBlock = resolved.taluk;
           newlyFilled.push('talukMandalBlock');
         }
@@ -170,7 +186,7 @@ export function BilingualAddressBlock({
           onChange(updates);
         }
 
-        const activeState = updates.state || current.state;
+        const activeState = canonicalLockedState || updates.state || current.state;
         if (activeState) {
           const match = validatePinCodeMatch(val, activeState);
           setPinCodeWarning(!match.valid && match.message ? match.message : null);
@@ -444,22 +460,29 @@ export function BilingualAddressBlock({
 
       {/* Grid: State & District */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {/* Field 8: State (Empty by default) */}
+        {/* Field 8: State (Locked to assigned state when present) */}
         <div className="space-y-1.5" id="demographics-state-wrapper">
           <div className="flex items-center justify-between">
             <label htmlFor="demographics-state" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
               State / Union Territory <span className="text-rose-500">*</span>
             </label>
-            {isAutoFilled('state') && (
+            {canonicalLockedState ? (
+              <span className="text-[10px] font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200">
+                Assigned state (locked)
+              </span>
+            ) : isAutoFilled('state') ? (
               <span className="text-[10px] font-medium text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
                 Please verify
               </span>
-            )}
+            ) : null}
           </div>
           <select
             id="demographics-state"
-            value={data.state}
+            value={effectiveState}
+            disabled={Boolean(canonicalLockedState)}
+            aria-readonly={canonicalLockedState ? true : undefined}
             onChange={(e) => {
+              if (canonicalLockedState) return;
               const nextState = e.target.value;
               setAutoFilledFields((prev) => {
                 const next = new Set(prev);
@@ -468,10 +491,12 @@ export function BilingualAddressBlock({
               });
               onChange({ state: nextState, district: '' });
             }}
-            className={`w-full h-11 px-3 text-sm text-slate-900 bg-white border rounded-xl transition-all shadow-2xs focus:outline-none cursor-pointer ${
-              errors['demographics-state']
-                ? 'border-rose-400 focus:ring-2 focus:ring-rose-200'
-                : 'border-slate-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-200'
+            className={`w-full h-11 px-3 text-sm border rounded-xl transition-all shadow-2xs focus:outline-none ${
+              canonicalLockedState
+                ? 'bg-slate-100 text-slate-700 border-slate-200 cursor-not-allowed font-medium'
+                : errors['demographics-state']
+                ? 'bg-white text-slate-900 border-rose-400 focus:ring-2 focus:ring-rose-200 cursor-pointer'
+                : 'bg-white text-slate-900 border-slate-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-200 cursor-pointer'
             }`}
           >
             <option value="">Select State / UT...</option>
@@ -481,6 +506,11 @@ export function BilingualAddressBlock({
               </option>
             ))}
           </select>
+          {canonicalLockedState && (
+            <p className="text-[11px] text-slate-500 font-medium">
+              Locked to your assigned state ({canonicalLockedState}).
+            </p>
+          )}
           {errors['demographics-state'] && (
             <p role="alert" className="text-xs font-semibold text-rose-600">
               {errors['demographics-state']}
@@ -548,130 +578,44 @@ export function BilingualAddressBlock({
         </div>
       </div>
 
-      {/* Grid: Pin Code & Contact Number */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {/* Field 9: Pin Code (6 digits) */}
-        <div className="space-y-1.5" id="q-pincode">
-          <div className="flex items-center justify-between">
-            <label htmlFor="addr-pincode" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
-              Pin Code <span className="text-rose-500">*</span>
-            </label>
-            {isAutoFilled('pinCode') && (
-              <span className="text-[10px] font-medium text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
-                Please verify
-              </span>
-            )}
-          </div>
-          <input
-            id="addr-pincode"
-            type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            maxLength={6}
-            value={data.pinCode}
-            onChange={(e) => handlePinCodeChange(e.target.value)}
-            placeholder="6-digit Indian PIN Code (e.g. 411001)"
-            className={`w-full h-11 px-3 text-sm font-mono text-slate-900 bg-white border rounded-xl transition-all shadow-2xs focus:outline-none ${
-              errors['demographics-pinCode'] || pinCodeWarning
-                ? 'border-amber-400 focus:ring-2 focus:ring-amber-200'
-                : 'border-slate-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-200'
-            }`}
-          />
-          {pinCodeWarning && (
-            <p className="text-[11px] text-amber-700 flex items-center gap-1 font-medium">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>{pinCodeWarning}</span>
-            </p>
-          )}
-          {errors['demographics-pinCode'] && (
-            <p role="alert" className="text-xs font-semibold text-rose-600">
-              {errors['demographics-pinCode']}
-            </p>
+      {/* Pin Code (6 digits) */}
+      <div className="space-y-1.5" id="q-pincode">
+        <div className="flex items-center justify-between">
+          <label htmlFor="addr-pincode" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
+            Pin Code <span className="text-rose-500">*</span>
+          </label>
+          {isAutoFilled('pinCode') && (
+            <span className="text-[10px] font-medium text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+              Please verify
+            </span>
           )}
         </div>
-
-        {/* Field 10: Contact Number (10 digits) with no-phone checkbox */}
-        <div className="space-y-1.5" id="demographics-contactNumber">
-          <div className="flex items-center justify-between">
-            <label htmlFor="demographics-contactNumber-input" className="text-[11px] font-black uppercase tracking-wider text-slate-600 block">
-              Contact Number <span className="text-rose-500">*</span>
-            </label>
-            {isAutoFilled('contactNumber') && (
-              <span className="text-[10px] font-medium text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
-                Please verify
-              </span>
-            )}
-          </div>
-          <div className="relative">
-            <span className="absolute left-3 top-3 text-xs font-bold text-slate-400">+91</span>
-            <input
-              id="demographics-contactNumber-input"
-              type="tel"
-              maxLength={10}
-              disabled={data.noPhoneAvailable}
-              value={data.contactNumber}
-              onChange={(e) => {
-                const val = e.target.value.replace(/\D/g, '').slice(0, 10);
-                onChange({ contactNumber: val });
-              }}
-              placeholder={data.noPhoneAvailable ? 'No phone available' : '10-digit mobile number'}
-              className={`w-full h-11 pl-11 pr-3 text-sm font-mono text-slate-900 bg-white border rounded-xl transition-all shadow-2xs focus:outline-none ${
-                data.noPhoneAvailable
-                  ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                  : errors['demographics-contactNumber']
-                  ? 'border-rose-400 focus:ring-2 focus:ring-rose-200'
-                  : 'border-slate-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-200'
-              }`}
-            />
-          </div>
-
-          {/* No phone available checkbox */}
-          <div className="flex items-center justify-between pt-1">
-            <label className="flex items-center gap-2 cursor-pointer select-none text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={Boolean(data.noPhoneAvailable)}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  onChange({
-                    noPhoneAvailable: checked,
-                    contactNumber: checked ? '' : data.contactNumber,
-                  });
-                }}
-                className="w-4 h-4 text-purple-600 border-slate-300 rounded focus:ring-purple-500"
-              />
-              <span>No phone available</span>
-            </label>
-          </div>
-
-          {/* Alternate Contact Number (Optional if primary given, or required if no phone) */}
-          <div className="pt-2">
-            <label htmlFor="addr-alt-phone" className="text-[10.5px] font-medium text-slate-500 block mb-1">
-              Alternate Contact Number <span className="text-slate-400">(Neighbour / Relative)</span>
-            </label>
-            <div className="relative">
-              <span className="absolute left-3 top-2.5 text-xs font-bold text-slate-400">+91</span>
-              <input
-                id="addr-alt-phone"
-                type="tel"
-                maxLength={10}
-                value={data.alternateContactNumber || ''}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/\D/g, '').slice(0, 10);
-                  onChange({ alternateContactNumber: val });
-                }}
-                placeholder="Optional 10-digit number"
-                className="w-full h-9 pl-11 pr-3 text-xs font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:border-purple-600 focus:ring-1 focus:ring-purple-200"
-              />
-            </div>
-          </div>
-
-          {errors['demographics-contactNumber'] && !data.noPhoneAvailable && (
-            <p role="alert" className="text-xs font-semibold text-rose-600">
-              {errors['demographics-contactNumber']}
-            </p>
-          )}
-        </div>
+        <input
+          id="addr-pincode"
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          maxLength={6}
+          value={data.pinCode}
+          onChange={(e) => handlePinCodeChange(e.target.value)}
+          placeholder="6-digit Indian PIN Code (e.g. 411001)"
+          className={`w-full h-11 px-3 text-sm font-mono text-slate-900 bg-white border rounded-xl transition-all shadow-2xs focus:outline-none ${
+            errors['demographics-pinCode'] || pinCodeWarning
+              ? 'border-amber-400 focus:ring-2 focus:ring-amber-200'
+              : 'border-slate-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-200'
+          }`}
+        />
+        {pinCodeWarning && (
+          <p className="text-[11px] text-amber-700 flex items-center gap-1 font-medium">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{pinCodeWarning}</span>
+          </p>
+        )}
+        {errors['demographics-pinCode'] && (
+          <p role="alert" className="text-xs font-semibold text-rose-600">
+            {errors['demographics-pinCode']}
+          </p>
+        )}
       </div>
     </div>
   );

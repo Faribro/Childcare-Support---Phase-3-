@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { AppShell } from '@/components/layout/AppShell';
 import { Button } from '@/components/ui/Button';
@@ -18,7 +18,6 @@ import {
   Maximize2,
   Lock,
   AlertCircle,
-  RefreshCw,
   Loader2,
   Cloud,
 } from 'lucide-react';
@@ -43,11 +42,6 @@ interface ClinicalAnalyticsRecord {
 export default function AnalyticsDashboardPage() {
   const { isUnlocked, isLoaded } = useEvaluationAccess();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
-  const [hasMounted, setHasMounted] = useState(false);
-
-  useEffect(() => {
-    setHasMounted(true);
-  }, []);
 
   const {
     records: rawRecords,
@@ -61,7 +55,6 @@ export default function AnalyticsDashboardPage() {
     error,
     refresh,
     retry,
-    lastRefreshed,
   } = useSupervisorData({ enabled: isLoaded && isUnlocked });
 
   const records: ClinicalAnalyticsRecord[] = useMemo(() => {
@@ -195,27 +188,8 @@ export default function AnalyticsDashboardPage() {
   return (
     <AppShell>
       <div className="flex-1 w-full max-w-7xl mx-auto px-4 pt-2 pb-6 sm:pt-3 sm:pb-8 space-y-6">
-        {/* Supervisor Tab Navigation with Smooth Animations */}
-        <SupervisorTabNav
-          rightAction={
-            <div className="flex items-center space-x-2">
-              {hasMounted && lastRefreshed && (
-                <span className="text-[11px] text-slate-400 hidden sm:inline font-mono">
-                  Updated: {lastRefreshed.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}
-                </span>
-              )}
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={refresh}
-                className="h-9 px-3.5 text-xs font-semibold text-[#093282] bg-sky-50/80 hover:bg-sky-100 border border-sky-200 rounded-full cursor-pointer transition-colors"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 mr-1.5 text-[#155AD1] ${isLoading ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
-              </Button>
-            </div>
-          }
-        />
+        {/* Supervisor Tab Navigation */}
+        <SupervisorTabNav />
 
         {/* Unauthorized State Banner */}
         {isUnauthorized && (
@@ -283,15 +257,6 @@ export default function AnalyticsDashboardPage() {
                 className="text-xs border-rose-300 text-rose-800 hover:bg-rose-100/80"
               >
                 Retry Connection
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={refresh}
-                className="text-xs bg-rose-700 hover:bg-rose-800 text-white"
-              >
-                <RefreshCw className="w-3.5 h-3.5 mr-1" />
-                Refresh
               </Button>
             </div>
           </div>

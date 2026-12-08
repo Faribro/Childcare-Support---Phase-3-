@@ -24,6 +24,16 @@ import { setEvaluationUnlocked } from '@/lib/auth/evaluationAccess';
 import { platformRegistry } from '@/lib/platform/platformRegistry';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
 
+const SPAM_CHECK_NOTICE =
+  "Can't find this email? Check your spam or junk folder and mark it Not spam.";
+
+function createClientRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 interface WelcomeKiteOnboardingModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -85,6 +95,7 @@ export function WelcomeKiteOnboardingModal({
   const signInEmailInputRef = useRef<HTMLInputElement>(null);
   const otpInputRef = useRef<HTMLInputElement>(null);
   const regOtpInputRef = useRef<HTMLInputElement>(null);
+  const otpRequestInFlightRef = useRef(false);
 
   // Cooldown countdown effect
   useEffect(() => {
@@ -171,16 +182,18 @@ export function WelcomeKiteOnboardingModal({
   if (!isOpen) return null;
 
   // --------------------------------------------------------------------------
-  // Returning Caseworker: Email OTP Request & Verification Handlers
+  // Returning Field Worker: Email OTP Request & Verification Handlers
   // --------------------------------------------------------------------------
   const handleRequestSignInOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (otpRequestInFlightRef.current) return;
     const cleanEmail = signInEmail.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
       setErrorMessage('Please enter a valid official email address.');
       return;
     }
 
+    otpRequestInFlightRef.current = true;
     setIsSigningIn(true);
     setErrorMessage(null);
     setInfoMessage(null);
@@ -189,10 +202,17 @@ export function WelcomeKiteOnboardingModal({
       const res = await fetch(platformRegistry.resolveUrl('/api/auth/field-user/email-otp/request'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, purpose: 'login' }),
+        body: JSON.stringify({
+          email: cleanEmail,
+          purpose: 'login',
+          requestId: createClientRequestId(),
+        }),
       });
       const data = await res.json();
       if (!res.ok || data.status === 'error') {
+        if (res.status === 429 && typeof data.retryAfter === 'number') {
+          setOtpCooldown(Math.max(60, data.retryAfter));
+        }
         setErrorMessage(data.error || 'Failed to send sign-in code.');
         setIsSigningIn(false);
         return;
@@ -210,6 +230,8 @@ export function WelcomeKiteOnboardingModal({
     } catch {
       setErrorMessage('Network error requesting sign-in code. Please check your connection.');
       setIsSigningIn(false);
+    } finally {
+      otpRequestInFlightRef.current = false;
     }
   };
 
@@ -446,11 +468,13 @@ export function WelcomeKiteOnboardingModal({
     // If official email is entered and user is not authenticated via Google OAuth:
     // Request Email OTP for first-time registration verification
     if (!googleEmail) {
+      if (otpRequestInFlightRef.current) return;
       if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
         setErrorMessage('Please enter a valid official email address.');
         return;
       }
 
+      otpRequestInFlightRef.current = true;
       setIsLoading(true);
       setErrorMessage(null);
       setInfoMessage(null);
@@ -459,7 +483,11 @@ export function WelcomeKiteOnboardingModal({
         const res = await fetch(platformRegistry.resolveUrl('/api/auth/field-user/email-otp/request'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: cleanEmail, purpose: 'registration' }),
+          body: JSON.stringify({
+            email: cleanEmail,
+            purpose: 'registration',
+            requestId: createClientRequestId(),
+          }),
         });
         const data = await res.json();
         if (!res.ok || data.status === 'error') {
@@ -471,6 +499,9 @@ export function WelcomeKiteOnboardingModal({
             setDuplicateEmail(cleanEmail);
             setErrorMessage(null);
           } else {
+            if (res.status === 429 && typeof data.retryAfter === 'number') {
+              setRegOtpCooldown(Math.max(60, data.retryAfter));
+            }
             setErrorMessage(data.error || 'Failed to send verification code to your email.');
           }
           setIsLoading(false);
@@ -487,6 +518,8 @@ export function WelcomeKiteOnboardingModal({
         setErrorMessage('Network error requesting verification code. Please check your connection.');
         setIsLoading(false);
         return;
+      } finally {
+        otpRequestInFlightRef.current = false;
       }
     }
 
@@ -534,9 +567,11 @@ export function WelcomeKiteOnboardingModal({
   };
 
   const handleResendRegOtp = async () => {
+    if (otpRequestInFlightRef.current || regOtpCooldown > 0) return;
     const cleanEmail = registerEmail.trim().toLowerCase();
     if (!cleanEmail) return;
 
+    otpRequestInFlightRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     setInfoMessage(null);
@@ -545,10 +580,17 @@ export function WelcomeKiteOnboardingModal({
       const res = await fetch(platformRegistry.resolveUrl('/api/auth/field-user/email-otp/request'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, purpose: 'registration' }),
+        body: JSON.stringify({
+          email: cleanEmail,
+          purpose: 'registration',
+          requestId: createClientRequestId(),
+        }),
       });
       const data = await res.json();
       if (!res.ok || data.status === 'error') {
+        if (res.status === 429 && typeof data.retryAfter === 'number') {
+          setRegOtpCooldown(Math.max(60, data.retryAfter));
+        }
         setErrorMessage(data.error || 'Failed to resend verification code.');
         setIsLoading(false);
         return;
@@ -560,6 +602,8 @@ export function WelcomeKiteOnboardingModal({
     } catch {
       setErrorMessage('Network error resending code. Please check your connection.');
       setIsLoading(false);
+    } finally {
+      otpRequestInFlightRef.current = false;
     }
   };
 
@@ -574,58 +618,16 @@ export function WelcomeKiteOnboardingModal({
         className="relative w-full max-w-lg my-auto max-h-[min(90vh,680px)] flex flex-col bg-white rounded-3xl shadow-[0_24px_48px_-12px_rgba(7,43,124,0.32)] border border-blue-200/80 overflow-hidden animate-in zoom-in-95 duration-150 motion-reduce:animate-none"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Playful & Pastoral Kite Header Banner — Cosmic Header Gradient */}
-        <div
-          className="relative px-6 py-5 text-white shrink-0 overflow-hidden"
-          style={{
-            background: 'linear-gradient(135deg, #093282 0%, #155AD1 55%, #2B84F2 100%)',
-          }}
-        >
-          {/* Twinkling star sparkle dots */}
-          <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-30" aria-hidden="true">
-            <circle cx="28" cy="14" r="1.2" fill="#FFFFFF" />
-            <circle cx="120" cy="48" r="1.5" fill="#FEF08A" />
-            <circle cx="340" cy="22" r="1.3" fill="#FFFFFF" />
-            <circle cx="410" cy="52" r="1.6" fill="#BAE6FD" />
-            <path d="M430 16 l1.2 3 3 1.2-3 1.2-1.2 3-1.2-3-3-1.2 3-1.2z" fill="#FEF08A" opacity="0.85" />
-          </svg>
-
-          {/* Subtle background SVG Kite Motif */}
-          <div className="absolute right-4 -top-2 opacity-15 pointer-events-none" aria-hidden="true">
-            <svg width="140" height="140" viewBox="0 0 100 100" fill="none">
-              <polygon points="50,10 85,50 50,90 15,50" fill="currentColor" stroke="#fff" strokeWidth="2" />
-              <line x1="50" y1="10" x2="50" y2="90" stroke="#fff" strokeWidth="1.5" />
-              <line x1="15" y1="50" x2="85" y2="50" stroke="#fff" strokeWidth="1.5" />
-              <path d="M 50,90 Q 60,110 50,130" stroke="#fff" strokeWidth="1.5" fill="none" />
-            </svg>
-          </div>
-
-          <div className="flex items-start justify-between relative z-10">
-            <div className="flex items-center gap-3.5">
-              {/* Kite Icon Badge */}
-              <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-inner shrink-0">
-                <svg width="28" height="28" viewBox="0 0 32 32" fill="none" className="transform -rotate-12">
-                  <polygon points="16,3 28,15 16,27 4,15" fill="#38BDF8" fillOpacity="0.85" stroke="#FFFFFF" strokeWidth="2" />
-                  <line x1="16" y1="3" x2="16" y2="27" stroke="#F59E0B" strokeWidth="1.5" />
-                  <line x1="4" y1="15" x2="28" y2="15" stroke="#F59E0B" strokeWidth="1.5" />
-                  <path d="M 16,27 C 14,30 20,31 17,34" stroke="#FBBF24" strokeWidth="2" strokeLinecap="round" fill="none" />
-                </svg>
-              </div>
-
-              <div>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-300/20 border border-amber-300/40 text-[11px] font-semibold text-amber-200 mb-1">
-                  <Sparkles className="w-3 h-3 text-amber-300" />
-                  <span>Onboarding</span>
-                </div>
-                <h2 id="welcome-kite-title" className="text-lg font-bold text-white tracking-tight leading-snug">
-                  Welcome to Child Care Support
-                </h2>
-              </div>
-            </div>
+        {/* Minimal Header */}
+        <div className="bg-white px-6 pt-5 pb-3.5 text-slate-900 border-b border-slate-100 shrink-0">
+          <div className="flex items-center justify-between gap-3">
+            <h2 id="welcome-kite-title" className="text-base font-bold text-slate-900 tracking-tight leading-snug">
+              Welcome to Child Care Support
+            </h2>
 
             <button
               onClick={onClose}
-              className="text-white/70 hover:text-white p-1.5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+              className="text-slate-400 hover:text-slate-700 p-1.5 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"
               aria-label="Close dialog"
             >
               <X className="w-5 h-5" />
@@ -722,7 +724,7 @@ export function WelcomeKiteOnboardingModal({
             </div>
           )}
 
-          {/* TAB 1: RETURNING CASEWORKER (EMAIL OTP SIGN IN) */}
+          {/* TAB 1: RETURNING FIELD WORKER (EMAIL OTP SIGN IN) */}
           {activeTab === 'signin' && (
             <div className="space-y-4 animate-in fade-in duration-150">
               <div className="border-b border-slate-100 pb-2">
@@ -746,7 +748,7 @@ export function WelcomeKiteOnboardingModal({
                         value={signInEmail}
                         onChange={(e) => setSignInEmail(e.target.value)}
                         required
-                        placeholder="e.g. caseworker@allianceindia.org"
+                        placeholder="e.g. fieldworker@allianceindia.org"
                         className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none transition-all pl-9"
                       />
                       <div className="absolute left-3 top-2.5 text-slate-400 pointer-events-none">
@@ -754,7 +756,7 @@ export function WelcomeKiteOnboardingModal({
                       </div>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-500">
-                      We will send a 6-digit single-use code valid for 10 minutes.
+                      We will send a 6-digit single-use code valid for 10 minutes. {SPAM_CHECK_NOTICE}
                     </p>
                   </div>
 
@@ -849,10 +851,7 @@ export function WelcomeKiteOnboardingModal({
                   <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-[11px] text-amber-900 space-y-1">
                     <p className="font-semibold flex items-center gap-1.5 text-amber-950">
                       <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                      Can&apos;t find the email?
-                    </p>
-                    <p className="text-amber-800">
-                      • Check your <strong>Spam / Junk</strong> or <strong>Updates</strong> folder for an email from <em>Alliance Childcare Support</em>.
+                      {SPAM_CHECK_NOTICE}
                     </p>
                     <p className="text-amber-800">
                       • If this is your first time here, please tap <strong>New Registration</strong> below. Unregistered emails do not receive a sign-in code.
@@ -954,7 +953,7 @@ export function WelcomeKiteOnboardingModal({
                       type="email"
                       value={registerEmail}
                       onChange={(e) => setRegisterEmail(e.target.value)}
-                      placeholder="e.g. caseworker@allianceindia.org"
+                      placeholder="e.g. fieldworker@allianceindia.org"
                       className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none transition-all pl-9"
                     />
                     <div className="absolute left-3 top-2.5 text-slate-400 pointer-events-none">
@@ -962,7 +961,7 @@ export function WelcomeKiteOnboardingModal({
                     </div>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500">
-                    We will send a 6-digit verification code to confirm your email address.
+                    We will send a 6-digit verification code to confirm your email address. {SPAM_CHECK_NOTICE}
                   </p>
                 </div>
               )}
@@ -1131,7 +1130,7 @@ export function WelcomeKiteOnboardingModal({
               <div className="border-b border-slate-100 pb-2">
                 <h3 className="text-sm font-bold text-slate-800">Verify Your Email Address</h3>
                 <p className="text-[11px] text-slate-500">
-                  A 6-digit verification code was dispatched to your email. Enter it below to complete registration and create your caseworker profile.
+                  A 6-digit verification code was dispatched to your email. Enter it below to complete registration and create your field worker profile.
                 </p>
               </div>
 
@@ -1196,10 +1195,7 @@ export function WelcomeKiteOnboardingModal({
               <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-[11px] text-amber-900 space-y-1">
                 <p className="font-semibold flex items-center gap-1.5 text-amber-950">
                   <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  Can&apos;t find the verification email?
-                </p>
-                <p className="text-amber-800">
-                  Please check your <strong>Spam / Junk</strong> or <strong>Updates</strong> folder for an email from <em>Alliance Childcare Support</em>.
+                  {SPAM_CHECK_NOTICE}
                 </p>
               </div>
 

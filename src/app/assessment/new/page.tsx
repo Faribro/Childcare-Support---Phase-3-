@@ -32,6 +32,8 @@ import { SectionHeader } from '@/components/ui/SectionHeader';
 import { ConsentAudioNotice } from '@/components/ui/ConsentAudioNotice';
 import { LocationFetchButton } from '@/components/ui/LocationFetchButton';
 import { BilingualAddressBlock } from '@/components/forms/BilingualAddressBlock';
+import { CaregiverContactFields } from '@/components/forms/CaregiverContactFields';
+import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
 import { Fingerprint, Users } from 'lucide-react';
 import { AnimatedAppetiteSelector } from '@/components/ui/AnimatedAppetiteSelector';
 import { ImmersiveReaderControls, FORM_READING_SEQUENCE } from '@/components/ui/ImmersiveReaderControls';
@@ -121,6 +123,7 @@ export default function NewSinglePageAssessment() {
   const [activeReadingId, setActiveReadingId] = useState<string | null>(null);
   const [validationErrors, setValidationErrors] = useState<FormValidationError[]>([]);
   const [isAuthedState, setIsAuthedState] = useState<boolean | null>(null);
+  const [lockedState, setLockedState] = useState<string>('');
 
   // ── Category-Selection Step (Schema V3) ──────────────────────────────────
   // showCategoryStep: true  → render CategorySelectionStep before the form sections
@@ -590,7 +593,7 @@ export default function NewSinglePageAssessment() {
     }
   }, [validationErrors.length, formError]);
 
-  // Client init: UUID & Reference ID + Auto-fill persistent Caseworker profile (SR/SSR names collected at onboarding)
+  // Client init: UUID & Reference ID + Auto-fill persistent Field Worker profile (SR/SSR names collected at onboarding)
   useEffect(() => {
     const uuid = crypto.randomUUID();
     setClientUuid(uuid);
@@ -608,9 +611,16 @@ export default function NewSinglePageAssessment() {
             (p.id ||
               p.googleEmail ||
               p.email ||
-              (p.name && p.name !== 'Field Caseworker' && p.assignedState))
+              (p.name && p.name !== 'Field Worker' && p.assignedState))
           ) {
             localAuthed = true;
+            const resolvedAssignedState = p.assignedState
+              ? (canonicalizeStateName(p.assignedState) || p.assignedState)
+              : '';
+            const isFieldRole = !p.role || p.role === 'FIELD_USER' || p.role === 'CASEWORKER';
+            if (resolvedAssignedState && isFieldRole) {
+              setLockedState(resolvedAssignedState);
+            }
             setFormData((prev) => ({
               ...prev,
               srName: prev.srName || p.srName || '',
@@ -621,7 +631,7 @@ export default function NewSinglePageAssessment() {
                 (p.firstName ? `${p.firstName} ${p.lastName || ''}`.trim() : prev.formSubmittedBy),
               organizationName: p.organizationName || p.srName || 'India HIV/AIDS Alliance',
               organizationEmail: p.organizationEmail || p.email || p.googleEmail || '',
-              state: p.assignedState || prev.state,
+              state: resolvedAssignedState || prev.state,
               district: p.assignedDistrict || prev.district,
             }));
           }
@@ -645,12 +655,20 @@ export default function NewSinglePageAssessment() {
       // Check if session has a verified user
       if (user?.isVerified && user?.name) {
         setIsAuthedState(true);
+        const nonWildcardStates = (user.allowedStates || []).filter((s) => s && s !== '*');
+        const singleAssignedState =
+          user.role === 'FIELD_USER' && nonWildcardStates.length === 1
+            ? (canonicalizeStateName(nonWildcardStates[0]) || nonWildcardStates[0])
+            : '';
+        if (singleAssignedState) {
+          setLockedState(singleAssignedState);
+        }
         setFormData((prev) => ({
           ...prev,
-          formSubmittedBy: prev.formSubmittedBy || user.name || 'Caseworker',
+          formSubmittedBy: prev.formSubmittedBy || user.name || 'Field Worker',
           organizationName: prev.organizationName || 'India HIV/AIDS Alliance',
-          state: (user.allowedStates && user.allowedStates[0]) || prev.state,
-          district: (user.allowedDistricts && user.allowedDistricts[0]) || prev.district,
+          state: singleAssignedState || (nonWildcardStates[0] ? (canonicalizeStateName(nonWildcardStates[0]) || nonWildcardStates[0]) : prev.state),
+          district: (user.allowedDistricts && user.allowedDistricts[0] !== '*' && user.allowedDistricts[0]) || prev.district,
         }));
         return;
       }
@@ -665,6 +683,21 @@ export default function NewSinglePageAssessment() {
       router.replace('/app?onboarding=open&mode=signin');
     }
   }, [user, isAuthLoaded, router]);
+
+  // Synchronize locked assigned state whenever server session resolves
+  useEffect(() => {
+    if (!user?.isVerified) return;
+    if (user.role !== 'FIELD_USER') {
+      setLockedState('');
+      return;
+    }
+    const nonWildcardStates = (user.allowedStates || []).filter((s) => s && s !== '*');
+    if (nonWildcardStates.length === 1) {
+      const assigned = canonicalizeStateName(nonWildcardStates[0]) || nonWildcardStates[0];
+      setLockedState(assigned);
+      setFormData((prev) => (prev.state === assigned ? prev : { ...prev, state: assigned }));
+    }
+  }, [user]);
 
   // Synchronize state and district changes with Unique ID
   useEffect(() => {
@@ -782,7 +815,7 @@ export default function NewSinglePageAssessment() {
       uuid: clientUuid,
       clientSubmissionId: clientUuid,
       koboId: formData.koboId || formData.artNumber,
-      interviewerName: formData.formSubmittedBy?.trim() || 'Caseworker',
+      interviewerName: formData.formSubmittedBy?.trim() || 'Field Worker',
       stepIndex: 1, // Single-page form
       demographics: {
         artNumber: formData.artNumber,
@@ -991,7 +1024,7 @@ export default function NewSinglePageAssessment() {
 
     // Auto-fill SR & SSR name from stored field user profile or session cache if not already set.
     // REMOVED BLOCKING PROMPT: Per production specification, SR and SSR names are collected ONCE
-    // during initial caseworker registration/onboarding, NEVER interrupting the final submit action.
+    // during initial field worker registration/onboarding, NEVER interrupting the final submit action.
     let effectiveSrName = formData.srName;
     let effectiveSsrName = formData.ssrName;
     if (typeof window !== 'undefined') {
@@ -1048,7 +1081,7 @@ export default function NewSinglePageAssessment() {
       const authoritativeOrgEmail = (formData.organizationEmail || '').trim().toLowerCase();
 
       if (!authoritativeOrgName || !authoritativeOrgEmail || !authoritativeOrgEmail.includes('@')) {
-        setFormError('Authenticated caseworker organisation name and verified email are required from profile. Please complete or restore your caseworker profile.');
+        setFormError('Authenticated field worker organisation name and verified email are required from profile. Please complete or restore your field worker profile.');
         setIsSubmitting(false);
         return;
       }
@@ -1326,7 +1359,7 @@ export default function NewSinglePageAssessment() {
 
       // ── NON-BLOCKING LOCAL PERSISTENCE (Issue #52) ──
       // Record is now durably stored in Dexie IndexedDB. Immediately transition
-      // the UI so caseworkers never wait 90 seconds for upstream roundtrips.
+      // the UI so field workers never wait 90 seconds for upstream roundtrips.
       setSubmitStatus('success');
 
       if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -1368,9 +1401,9 @@ export default function NewSinglePageAssessment() {
           <div className="w-16 h-16 rounded-2xl bg-teal-100 flex items-center justify-center text-teal-800 shadow-xs">
             <User className="w-8 h-8" />
           </div>
-          <h2 className="text-xl font-bold text-slate-900">Caseworker Sign-In Required</h2>
+          <h2 className="text-xl font-bold text-slate-900">Field Worker Sign-In Required</h2>
           <p className="text-sm text-slate-600">
-            Please sign in or set up your caseworker profile before starting a new child nutrition assessment.
+            Please sign in or set up your field worker profile before starting a new child nutrition assessment.
           </p>
           <Link
             href="/app?onboarding=open&mode=signin"
@@ -1650,7 +1683,7 @@ export default function NewSinglePageAssessment() {
             </div>
 
             {/* Caregiver Details Required for Consent & Signing */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div id="q-caregiver-name" className={getHighlightClass('q-caregiver-name')}>
                 <Input
                   id="caregiver-name"
@@ -1706,6 +1739,26 @@ export default function NewSinglePageAssessment() {
                   </p>
                 )}
               </div>
+
+              <CaregiverContactFields
+                contactNumber={formData.contactNumber}
+                noPhoneAvailable={formData.noPhoneAvailable}
+                alternateContactNumber={formData.alternateContactNumber}
+                highlightClass={getHighlightClass('q-caregiver-contact')}
+                error={errorsByField['demographics-contactNumber']?.message}
+                onChange={(updates) => {
+                  setFormData((prev) => {
+                    const next = { ...prev, ...updates };
+                    const hasValidPhone =
+                      next.noPhoneAvailable === true ||
+                      (typeof next.contactNumber === 'string' && /^[6-9]\d{9}$/.test(next.contactNumber));
+                    if (hasValidPhone) {
+                      clearFieldError('demographics-contactNumber', 'demographics.contactNumber', 'contactNumber');
+                    }
+                    return next;
+                  });
+                }}
+              />
             </div>
 
             {/* Signature Pad or Refusal Alert */}
@@ -1743,7 +1796,7 @@ export default function NewSinglePageAssessment() {
                   <div>
                     <p className="font-bold text-sm">Consent Not Granted</p>
                     <p className="mt-0.5 text-rose-700">
-                      Under Alliance India child safeguarding protocols, intake cannot proceed without informed caregiver consent.
+                      Under Alliance India child safeguarding protocols, assessment cannot proceed without informed caregiver consent.
                     </p>
                   </div>
                 </div>
@@ -1772,7 +1825,7 @@ export default function NewSinglePageAssessment() {
 
             <div id="q-child-date">
               <Input
-                label="Date of Intake Visit *"
+                label="Date of Survey Visit *"
                 type="date"
                 required
                 value={formData.dateOfFilling}
@@ -1925,6 +1978,7 @@ export default function NewSinglePageAssessment() {
           {/* Bilingual Paper Form A12 Address Block */}
           <div className="mt-6 pt-5 border-t border-purple-100" id="demographics-fullAddress">
             <BilingualAddressBlock
+              lockedState={lockedState}
               data={{
                 residenceType: formData.residenceType,
                 doorAndColony: formData.doorAndColony,
@@ -1932,16 +1986,17 @@ export default function NewSinglePageAssessment() {
                 villageCity: formData.villageCity,
                 talukMandalBlock: formData.talukMandalBlock,
                 landmark: formData.landmark,
-                state: formData.state,
+                state: lockedState || formData.state,
                 district: formData.district,
                 pinCode: formData.pinCode,
-                contactNumber: formData.contactNumber,
-                noPhoneAvailable: formData.noPhoneAvailable,
-                alternateContactNumber: formData.alternateContactNumber,
               }}
               onChange={(updates) => {
                 setFormData((prev) => {
-                  const merged = { ...prev, ...updates };
+                  const merged = {
+                    ...prev,
+                    ...updates,
+                    ...(lockedState ? { state: lockedState } : {}),
+                  };
                   // Synthesize single fullAddress for backwards compatibility
                   const fullAddress = [
                     merged.doorAndColony,
@@ -1966,7 +2021,6 @@ export default function NewSinglePageAssessment() {
                 'demographics-state': errorsByField['demographics-state']?.message,
                 'demographics-district': errorsByField['demographics-district']?.message,
                 'demographics-pinCode': errorsByField['demographics-pinCode']?.message,
-                'demographics-contactNumber': errorsByField['demographics-contactNumber']?.message,
               }}
             />
           </div>
@@ -3225,7 +3279,7 @@ export default function NewSinglePageAssessment() {
           <SectionHeader prefix="Verify & " emphasis="submit" suffix=" this assessment" emphasisColor="text-emerald-700" borderColor="border-emerald-100/80" eyebrowColor="text-emerald-500/90" errorCount={errorsBySection['review']?.length || 0} />
 
           <div className="space-y-4">
-            {/* Caseworker Attestation & Verification Confirmation */}
+            {/* Field Worker Attestation & Verification Confirmation */}
             <div
               id="review-allInfoCorrect"
               role="radiogroup"
@@ -3349,7 +3403,7 @@ export default function NewSinglePageAssessment() {
               </div>
             </div>
 
-            {/* Program Sub-Recipient & District SSR Assignment (Auto-attached from Caseworker Profile) */}
+            {/* Program Sub-Recipient & District SSR Assignment (Auto-attached from Field Worker Profile) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3 pt-3 border-t border-slate-100">
               <Input
                 id="review-srName"

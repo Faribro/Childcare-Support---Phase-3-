@@ -122,9 +122,11 @@ export interface SupervisorReadModelState {
 }
 
 const CACHE_STORAGE_KEY = 'child_nutrition:supervisor_cache_v1';
-const SUCCESS_POLL_INTERVAL_MS = 30000;
+const SUCCESS_POLL_INTERVAL_MS = 5000;
 const MAX_BACKOFF_MS = 60000;
 const REQUEST_TIMEOUT_MS = 15000;
+const REALTIME_CHANNEL_NAME = 'child_nutrition_realtime_sync';
+const REALTIME_STORAGE_KEY = 'child_nutrition:realtime_tick';
 
 function isFieldPresent(val: any): boolean {
   if (val === true) return true;
@@ -592,7 +594,7 @@ class SupervisorReadModelService {
       if (document.visibilityState === 'visible') {
         const now = Date.now();
         const lastSuccess = this.state.lastSuccessAt ? this.state.lastSuccessAt.getTime() : 0;
-        if (now - lastSuccess > SUCCESS_POLL_INTERVAL_MS || this.state.status === 'error') {
+        if (now - lastSuccess > 2000 || this.state.status === 'error') {
           this.fetchSubmissions({ force: false }).catch(() => {});
         } else {
           this.schedulePoll(SUCCESS_POLL_INTERVAL_MS - (now - lastSuccess));
@@ -605,11 +607,42 @@ class SupervisorReadModelService {
       }
     });
 
+    const handleFocusOrShow = () => {
+      if (!this.state.isOnline) return;
+      if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      const lastSuccess = this.state.lastSuccessAt ? this.state.lastSuccessAt.getTime() : 0;
+      if (now - lastSuccess > 2000) {
+        this.fetchSubmissions({ force: false }).catch(() => {});
+      }
+    };
+    window.addEventListener('focus', handleFocusOrShow);
+    window.addEventListener('pageshow', handleFocusOrShow);
+
+    window.addEventListener('storage', (e) => {
+      if (e.key === REALTIME_STORAGE_KEY && this.state.isOnline) {
+        this.fetchSubmissions({ force: true }).catch(() => {});
+      }
+    });
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel(REALTIME_CHANNEL_NAME);
+        channel.onmessage = () => {
+          if (this.state.isOnline) {
+            this.fetchSubmissions({ force: true }).catch(() => {});
+          }
+        };
+      }
+    } catch {}
+
     const handleSyncComplete = () => {
       this.fetchSubmissions({ force: true }).catch(() => {});
     };
     window.addEventListener('child_nutrition:sync_completed', handleSyncComplete);
     window.addEventListener('child_nutrition:record_synced', handleSyncComplete);
+    window.addEventListener('child_nutrition:doc_uploaded', handleSyncComplete);
+    window.addEventListener('child_nutrition:submission_deleted', handleSyncComplete);
   }
 
   private schedulePoll(delayMs: number) {

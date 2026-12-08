@@ -40,7 +40,7 @@ describe('WelcomeKiteOnboardingModal Component', () => {
     render(<WelcomeKiteOnboardingModal isOpen={true} onClose={vi.fn()} />);
 
     expect(screen.getByRole('dialog')).toBeDefined();
-    expect(screen.getByText('Onboarding')).toBeDefined();
+    expect(screen.queryByText('Onboarding')).toBeNull();
     expect(screen.getByText('Welcome to Child Care Support')).toBeDefined();
     expect(screen.getByText('Complete Field Profile')).toBeDefined();
   });
@@ -273,7 +273,7 @@ describe('WelcomeKiteOnboardingModal Component', () => {
     });
   });
 
-  it('9. allows switching to Returning Caseworker tab and requesting email OTP', async () => {
+  it('9. allows switching to Returning Field Worker tab and requesting email OTP', async () => {
     (global.fetch as any).mockImplementation((url: string) => {
       if (url === '/api/auth/field-user/email-otp/request') {
         return Promise.resolve({
@@ -287,7 +287,7 @@ describe('WelcomeKiteOnboardingModal Component', () => {
     render(<WelcomeKiteOnboardingModal isOpen={true} onClose={vi.fn()} />);
 
     // Click Existing Field User tab
-    const returnTab = screen.getByRole('button', { name: /Existing Field User|Returning Caseworker/i });
+    const returnTab = screen.getByRole('button', { name: /Existing Field User|Returning Field Worker/i });
     fireEvent.click(returnTab);
 
     expect(screen.getByText('Sign In to Your Existing Account')).toBeDefined();
@@ -295,7 +295,7 @@ describe('WelcomeKiteOnboardingModal Component', () => {
 
     // Enter email
     const emailInput = screen.getByLabelText(/Official Email Address/i);
-    fireEvent.change(emailInput, { target: { value: 'caseworker@allianceindia.org' } });
+    fireEvent.change(emailInput, { target: { value: 'fieldworker@allianceindia.org' } });
 
     // Click Send Sign-in Code
     const sendBtn = screen.getByRole('button', { name: /Send Sign-in Code/i });

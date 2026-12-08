@@ -203,18 +203,21 @@ export function isAttachmentPresent(val: any, confirmedBoolean?: boolean): boole
       return false;
     }
 
-    // Direct Web URL or Base64 / Blob data URL
+    // Direct Web URL, Base64 / Blob data URL, or authenticated server proxy endpoint
     if (
       lower.startsWith('http://') ||
       lower.startsWith('https://') ||
       lower.startsWith('data:') ||
-      lower.startsWith('blob:')
+      lower.startsWith('blob:') ||
+      lower.startsWith('/api/submissions/')
     ) {
       return true;
     }
 
     // Private attachment URI schemes (does not require public HTTP URL)
     if (
+      lower.startsWith('gcs://') ||
+      lower.startsWith('gs://') ||
       lower.startsWith('asset://') ||
       lower.startsWith('storage://') ||
       lower.startsWith('file://') ||

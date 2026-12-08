@@ -74,6 +74,12 @@ describe('getConfiguredAdminAccessCode', () => {
     expect(getConfiguredAdminAccessCode()).toBeNull();
   });
 
+  it('returns null when ADMIN_PORTAL_ACCESS_CODE collides with zero-free State PIN (147) or LGD code (027/001)', async () => {
+    process.env.ADMIN_PORTAL_ACCESS_CODE = '147';
+    const { getConfiguredAdminAccessCode } = await import('@/lib/server/staffAccessGateService');
+    expect(getConfiguredAdminAccessCode()).toBeNull();
+  });
+
   it('returns null when ADMIN_PORTAL_ACCESS_CODE collides with LGD code (027)', async () => {
     process.env.ADMIN_PORTAL_ACCESS_CODE = '027';
     const { getConfiguredAdminAccessCode } = await import('@/lib/server/staffAccessGateService');
@@ -163,24 +169,33 @@ describe('verifyStaffAccessGateCode', () => {
     vi.resetModules();
   });
 
-  it('returns state_team for a valid LGD 3-digit code (027 = Maharashtra)', async () => {
+  it('returns state_team for zero-free State Gate PIN (147 = Maharashtra) across modal and heart channels, and rejects old 027/001', async () => {
     const { verifyStaffAccessGateCode } = await import('@/lib/server/staffAccessGateService');
-    const result = await verifyStaffAccessGateCode({ rawCode: '027', clientIp: '127.0.0.1' });
+    const result = await verifyStaffAccessGateCode({ rawCode: '147', clientIp: '127.0.0.1', channel: 'heart' });
     expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.mode).toBe('state_team');
-    }
     if (result.ok && result.mode === 'state_team') {
+      expect(result.mode).toBe('state_team');
       expect(result.state).toMatch(/maharashtra/i);
-      expect(result.lgdNumericCode).toBe('027');
+      expect(result.stateGateCode).toBe('147');
+      expect(result.redirectUrl).toBe('/staff/state/mh?gate=1');
     }
+
+    // Legacy zero-padded codes (027, 001) must fail closed now that zero-free codes are live
+    const oldMh = await verifyStaffAccessGateCode({ rawCode: '027', clientIp: '127.0.0.19', channel: 'modal' });
+    expect(oldMh.ok).toBe(false);
+    if (!oldMh.ok) expect(oldMh.code).toBe('INVALID_ACCESS_CODE');
   });
 
-  it('returns state_team for LGD code 001', async () => {
+  it('returns state_team for zero-free code 111 (Jammu and Kashmir)', async () => {
     const { verifyStaffAccessGateCode } = await import('@/lib/server/staffAccessGateService');
-    const result = await verifyStaffAccessGateCode({ rawCode: '001', clientIp: '127.0.0.2' });
+    const result = await verifyStaffAccessGateCode({ rawCode: '111', clientIp: '127.0.0.2', channel: 'heart' });
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.mode).toBe('state_team');
+    if (result.ok && result.mode === 'state_team') {
+      expect(result.mode).toBe('state_team');
+      expect(result.state).toBe('Jammu and Kashmir');
+      expect(result.stateGateCode).toBe('111');
+      expect(result.redirectUrl).toBe('/staff/state/jk?gate=1');
+    }
   });
 
   it('returns administration with gateToken and leaders for the matching admin code', async () => {
@@ -238,11 +253,11 @@ describe('verifyStaffAccessGateCode', () => {
     if (!result.ok) expect(result.statusCode).toBe(401);
   });
 
-  it('fails closed when ADMIN_PORTAL_ACCESS_CODE collides with an LGD code (027) and input is that code', async () => {
-    process.env.ADMIN_PORTAL_ACCESS_CODE = '027'; // collision — getConfiguredAdminAccessCode returns null
+  it('fails closed when ADMIN_PORTAL_ACCESS_CODE collides with a State Gate PIN (147) and input is that code', async () => {
+    process.env.ADMIN_PORTAL_ACCESS_CODE = '147'; // collision — getConfiguredAdminAccessCode returns null
     const { verifyStaffAccessGateCode } = await import('@/lib/server/staffAccessGateService');
-    // '027' IS a valid LGD code, so it returns state_team (not administration)
-    const result = await verifyStaffAccessGateCode({ rawCode: '027', clientIp: '127.0.0.8' });
+    // '147' IS a valid State Gate PIN, so it returns state_team (not administration)
+    const result = await verifyStaffAccessGateCode({ rawCode: '147', clientIp: '127.0.0.8' });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.mode).toBe('state_team');
   });
@@ -280,16 +295,18 @@ describe('POST /api/auth/staff-access/gate', () => {
     });
   }
 
-  it('returns { mode: "state_team" } for a valid LGD PIN', async () => {
+  it('returns { mode: "state_team" } for a zero-free State Gate PIN (147)', async () => {
     const { POST } = await import('@/app/api/auth/staff-access/gate/route');
     const { NextRequest } = await import('next/server');
-    const req = new NextRequest(makeGateRequest({ code: '027' }));
+    const req = new NextRequest(makeGateRequest({ code: '147' }));
     const res = await POST(req);
     const json = await res.json();
     expect(res.status).toBe(200);
     expect(json.status).toBe('success');
     expect(json.mode).toBe('state_team');
     expect(json.data.state).toMatch(/maharashtra/i);
+    expect(json.data.stateGateCode).toBe('147');
+    expect(json.data.redirectUrl).toBe('/staff/state/mh?gate=1');
   });
 
   it('returns { mode: "administration" }, includes signed gateToken in JSON, and sets csc_admin_gate cookie for admin code', async () => {
@@ -694,7 +711,7 @@ describe('State Gate PIN in Approval & Invitation Emails', () => {
     vi.resetModules();
   });
 
-  it('sendCoordinatorApprovalNotificationEmail includes the all-time 3-digit State PIN (027 for Maharashtra)', async () => {
+  it('sendCoordinatorApprovalNotificationEmail includes the zero-free 3-digit State PIN (147 for Maharashtra)', async () => {
     const { sendCoordinatorApprovalNotificationEmail, MockEmailStore } = await import('@/lib/server/emailProvider');
     MockEmailStore.clear();
 
@@ -708,12 +725,12 @@ describe('State Gate PIN in Approval & Invitation Emails', () => {
     expect(res.success).toBe(true);
     const sent = MockEmailStore.getLastFor('coord.mh@example.org');
     expect(sent).toBeDefined();
-    expect(sent!.html).toContain('027');
-    expect(sent!.text).toContain('027');
+    expect(sent!.html).toContain('147');
+    expect(sent!.text).toContain('147');
     expect(sent!.html).toContain('Maharashtra');
   });
 
-  it('sendStateTeamAccessInvitationEmail includes both 3-digit State PIN and single-use invitation code', async () => {
+  it('sendStateTeamAccessInvitationEmail includes both zero-free 3-digit State PIN (146 for Gujarat) and single-use invitation code', async () => {
     const { sendStateTeamAccessInvitationEmail, MockEmailStore } = await import('@/lib/server/emailProvider');
     MockEmailStore.clear();
 
@@ -730,8 +747,8 @@ describe('State Gate PIN in Approval & Invitation Emails', () => {
     expect(res.success).toBe(true);
     const sent = MockEmailStore.getLastFor('new.coord@example.org');
     expect(sent).toBeDefined();
-    expect(sent!.html).toContain('024');
-    expect(sent!.text).toContain('024');
+    expect(sent!.html).toContain('146');
+    expect(sent!.text).toContain('146');
     expect(sent!.html).toContain('ALN-GJ-9A8B-7C6D');
     expect(sent!.text).toContain('ALN-GJ-9A8B-7C6D');
   });
@@ -779,8 +796,199 @@ describe('State Gate PIN in Approval & Invitation Emails', () => {
 
     const welcomeMail = MockEmailStore.getLastFor('invite.redeem@example.org');
     expect(welcomeMail).toBeDefined();
-    expect(welcomeMail!.subject).toContain('Approved');
-    expect(welcomeMail!.html).toContain('027');
-    expect(welcomeMail!.text).toContain('027');
+    expect(welcomeMail!.subject).toMatch(/approved/i);
+    expect(welcomeMail!.html).toContain('147');
+    expect(welcomeMail!.text).toContain('147');
+  });
+});
+
+describe('Phase 2 Hardening: Leader Gate, State Route Slugs & Cross-State Isolation', () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  beforeEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+    process.env.SESSION_SECRET = 'phase2-hardening-test-secret-32chars!';
+    process.env.ADMIN_PORTAL_ACCESS_CODE = '134';
+    process.env.STATE_GATE_ENFORCED = 'true';
+    process.env.LEADERSHIP_EMAIL_AUTH_ENABLED = 'true';
+  });
+
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it('resolveStateByRouteSlug resolves ISO/name slugs cleanly and blocks raw LGD numeric PINs', async () => {
+    const { resolveStateByRouteSlug, getStateRouteSlug } = await import('@/lib/constants/stateCatalog');
+    const mh = resolveStateByRouteSlug('mh');
+    expect(mh?.canonicalName).toBe('Maharashtra');
+    expect(mh?.lgdNumericCode).toBe('027');
+    expect(getStateRouteSlug(mh!)).toBe('mh');
+
+    expect(resolveStateByRouteSlug('maharashtra')?.canonicalName).toBe('Maharashtra');
+    expect(resolveStateByRouteSlug('jammu-and-kashmir')?.canonicalName).toBe('Jammu and Kashmir');
+    // Must NEVER allow numeric PINs as URL slugs
+    expect(resolveStateByRouteSlug('027')).toBeNull();
+    expect(resolveStateByRouteSlug('001')).toBeNull();
+  });
+
+  it('blocks /api/auth/leader/request-code and verify-code without Admin Gate when gate is active', async () => {
+    const { MemoryLeaderAuthStore, setLeaderAuthStoreForTesting } = await import('@/lib/server/leaderAuthStore');
+    const { POST: reqPost } = await import('@/app/api/auth/leader/request-code/route');
+    const { POST: verPost } = await import('@/app/api/auth/leader/verify-code/route');
+    const { POST: gatePost } = await import('@/app/api/auth/staff-access/gate/route');
+    const { getActiveLeaderIdentities } = await import('@/lib/server/leaderIdentityStore');
+    const { NextRequest } = await import('next/server');
+
+    setLeaderAuthStoreForTesting(new MemoryLeaderAuthStore());
+    const leader = getActiveLeaderIdentities()[0];
+
+    const unGatedReq = new NextRequest(new Request('https://test.local/api/auth/leader/request-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: leader.email }),
+    }));
+    expect((await reqPost(unGatedReq)).status).toBe(401);
+
+    const unGatedVerify = new NextRequest(new Request('https://test.local/api/auth/leader/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: leader.email, code: '123456' }),
+    }));
+    expect((await verPost(unGatedVerify)).status).toBe(401);
+
+    // Verify 134 via gate endpoint using heart channel
+    const gateRes = await gatePost(new NextRequest(new Request('https://test.local/api/auth/staff-access/gate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+      body: JSON.stringify({ code: '134', channel: 'heart' }),
+    })));
+    expect(gateRes.status).toBe(200);
+    const gateJson = await gateRes.json();
+    expect(gateJson.mode).toBe('administration');
+    expect(gateJson.data.gateToken).toBeTruthy();
+
+    // Zero-free State Team codes (147, 111) ARE accepted on channel='heart' -> return state_team WITHOUT setting csc_admin_gate;
+    // legacy zero codes (027, 001) MUST be rejected with 401
+    for (const legacyPin of ['027', '001']) {
+      const heartLegacyReject = await gatePost(
+        new NextRequest(
+          new Request('https://test.local/api/auth/staff-access/gate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.99' },
+            body: JSON.stringify({ code: legacyPin, channel: 'heart' }),
+          })
+        )
+      );
+      expect(heartLegacyReject.status).toBe(401);
+      const rejectJson = await heartLegacyReject.json();
+      expect(rejectJson.code).toBe('INVALID_ACCESS_CODE');
+      expect(rejectJson.stateGateToken).toBeUndefined();
+      expect(rejectJson.gateToken).toBeUndefined();
+    }
+
+    const heartMhRes = await gatePost(
+      new NextRequest(
+        new Request('https://test.local/api/auth/staff-access/gate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.98' },
+          body: JSON.stringify({ code: '147', channel: 'heart' }),
+        })
+      )
+    );
+    expect(heartMhRes.status).toBe(200);
+    const heartMhJson = await heartMhRes.json();
+    expect(heartMhJson.mode).toBe('state_team');
+    expect(heartMhJson.data.stateGateCode).toBe('147');
+    expect(heartMhJson.data.redirectUrl).toBe('/staff/state/mh?gate=1');
+    expect(heartMhJson.gateToken).toBeUndefined();
+    expect(heartMhRes.headers.get('set-cookie') || '').toContain('csc_state_gate');
+    expect(heartMhRes.headers.get('set-cookie') || '').not.toContain('csc_admin_gate');
+
+    // Now /request-code succeeds when X-Admin-Gate header is provided
+    const gatedReq = new NextRequest(new Request('https://test.local/api/auth/leader/request-code', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Gate': gateJson.data.gateToken,
+      },
+      body: JSON.stringify({ email: leader.email }),
+    }));
+    const gatedRes = await reqPost(gatedReq);
+    expect(gatedRes.status).toBe(200);
+  });
+
+  it('enforces state gate token & rejects cross-state PIN or cross-state coordinator OTP requests', async () => {
+    const { MemoryOnboardingStore, setOnboardingStoreForTesting } = await import('@/lib/server/onboardingStore');
+    const { MockEmailStore } = await import('@/lib/server/emailProvider');
+    const { POST: gatePost } = await import('@/app/api/auth/staff-access/gate/route');
+    const { POST: loginOtpPost } = await import('@/app/api/auth/state-team/login-otp/request/route');
+    const { NextRequest } = await import('next/server');
+
+    MockEmailStore.clear();
+    const memStore = new MemoryOnboardingStore();
+    setOnboardingStoreForTesting(memStore);
+
+    // Seed an approved Jammu & Kashmir coordinator
+    const created = await memStore.createStateTeamRegistration({
+      firstName: 'Amina',
+      lastName: 'Mir',
+      workEmail: 'amina.jk@example.org',
+      requestedState: 'Jammu & Kashmir',
+      organization: 'JK Partner',
+    });
+    await memStore.verifyStateTeamEmail('amina.jk@example.org');
+    await memStore.approveStateTeamRegistration(created.id, 'admin@example.org', 'Jammu & Kashmir');
+
+    // Dedicated Maharashtra gate rejects J&K zero-free code 111 with 403 state mismatch
+    const mismatchGateRes = await gatePost(new NextRequest(new Request('https://test.local/api/auth/staff-access/gate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.11' },
+      body: JSON.stringify({ code: '111', expectedState: 'Maharashtra', channel: 'modal' }),
+    })));
+    expect(mismatchGateRes.status).toBe(403);
+
+    // Correct Maharashtra gate (147) issues stateGateToken scoped to Maharashtra
+    const mhGateRes = await gatePost(new NextRequest(new Request('https://test.local/api/auth/staff-access/gate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.11' },
+      body: JSON.stringify({ code: '147', expectedState: 'Maharashtra', channel: 'modal' }),
+    })));
+    expect(mhGateRes.status).toBe(200);
+    const mhJson = await mhGateRes.json();
+    expect(mhJson.mode).toBe('state_team');
+    expect(mhJson.data.state).toBe('Maharashtra');
+    expect(mhJson.data.stateGateCode).toBe('147');
+    expect(mhJson.data.stateGateToken).toBeTruthy();
+
+    // GET /api/auth/staff-access/gate verifies same-state token (200) and blocks mismatched state (403)
+    const { GET: gateGet } = await import('@/app/api/auth/staff-access/gate/route');
+    const getMhOk = await gateGet(new NextRequest(new Request('https://test.local/api/auth/staff-access/gate?expectedState=Maharashtra', {
+      headers: { 'X-State-Gate': mhJson.data.stateGateToken },
+    })));
+    expect(getMhOk.status).toBe(200);
+    const getJkMismatch = await gateGet(new NextRequest(new Request('https://test.local/api/auth/staff-access/gate?expectedState=Jammu%20and%20Kashmir', {
+      headers: { 'X-State-Gate': mhJson.data.stateGateToken },
+    })));
+    expect(getJkMismatch.status).toBe(403);
+
+    // Un-gated request to login-otp/request is blocked with 401
+    const unGatedOtpRes = await loginOtpPost(new NextRequest(new Request('https://test.local/api/auth/state-team/login-otp/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workEmail: 'amina.jk@example.org' }),
+    })));
+    expect(unGatedOtpRes.status).toBe(401);
+
+    // Using Maharashtra state gate token for a J&K coordinator is rejected with 403 and sends NO email
+    const crossStateOtpRes = await loginOtpPost(new NextRequest(new Request('https://test.local/api/auth/state-team/login-otp/request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-State-Gate': mhJson.data.stateGateToken,
+      },
+      body: JSON.stringify({ workEmail: 'amina.jk@example.org', expectedState: 'Maharashtra' }),
+    })));
+    expect(crossStateOtpRes.status).toBe(403);
+    expect(MockEmailStore.getLastFor('amina.jk@example.org')).toBeUndefined();
   });
 });

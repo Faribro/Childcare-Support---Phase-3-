@@ -180,14 +180,14 @@ export function validateServerSubmissionIntake(
       if (!orgName) {
         errors.push({
           field: 'finalReview.organizationName',
-          issue: 'Authenticated caseworker organisation name is required from profile.',
+          issue: 'Authenticated field worker organisation name is required from profile.',
           code: 'REQUIRED',
         });
       }
       if (!orgEmail || !orgEmail.includes('@')) {
         errors.push({
           field: 'finalReview.organizationEmail',
-          issue: 'Authenticated caseworker verified email is required from profile.',
+          issue: 'Authenticated field worker verified email is required from profile.',
           code: 'REQUIRED',
         });
       }

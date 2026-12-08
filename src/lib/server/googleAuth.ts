@@ -374,10 +374,10 @@ async function performGoogleCodeExchange(
   ) {
     if (code.startsWith('mock-google-code:')) {
       const parts = code.replace('mock-google-code:', '').split(':');
-      const email = parts[0] || 'caseworker@example.com';
+      const email = parts[0] || 'fieldworker@example.com';
       const customSub = parts.find((p) => p.startsWith('google-sub-'));
       const sub = customSub || `google-sub-${crypto.createHash('md5').update(email).digest('hex')}`;
-      const name = parts.find((p) => !p.startsWith('google-sub-') && p !== email) || 'Caseworker Test';
+      const name = parts.find((p) => !p.startsWith('google-sub-') && p !== email) || 'Field Worker Test';
       return {
         success: true,
         user: {

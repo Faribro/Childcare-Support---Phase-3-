@@ -246,7 +246,7 @@ describe('Evaluation & Surveillance Dashboard Authentication State & UX Error Ha
       expect(localStorage.getItem('child_nutrition_evaluation_unlocked')).toBeNull();
     });
 
-    it('renders Evaluation tab as locked with role-switching login modal trigger for field workers in CompactMasthead', async () => {
+    it('renders Staff Access tab as locked and disabled before Heart unlock for field workers in CompactMasthead', async () => {
       // Set field user session
       localStorage.setItem(
         'child_nutrition:user_session_v1',
@@ -255,11 +255,13 @@ describe('Evaluation & Surveillance Dashboard Authentication State & UX Error Ha
 
       render(<CompactMasthead />);
 
-      const loginButton = screen.getByTitle('Sign in for Staff Access');
+      const loginButton = screen.getByRole('button', { name: /Staff Access Locked/i }) as HTMLButtonElement;
       expect(loginButton).toBeDefined();
       expect(loginButton.textContent).toContain('Staff Access');
-      // Should NOT render unlocked supervisor link
+      expect(loginButton.disabled).toBe(true);
+      // Should NOT render unlocked supervisor link or open PIN modal
       expect(screen.queryByTitle('Staff Access (Active)')).toBeNull();
+      expect(screen.queryByText(/Enter State Code or Administration Code/i)).toBeNull();
     });
 
     it('renders Access Restricted when a FIELD_USER visits /supervisor directly', async () => {

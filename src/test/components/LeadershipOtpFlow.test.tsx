@@ -1140,4 +1140,70 @@ describe('LeadershipOtpFlow Component', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(screen.getByText('asha.menon@example.org')).toBeDefined();
   });
+
+  it('26. requireAccessGate blocks ?gate=1 bypass on 401 and renders Administration Gate until server verifies 3-digit code', async () => {
+    let gateVerified = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any, init?: RequestInit) => {
+      if (typeof url === 'string' && url.includes('/api/auth/leader/gate')) {
+        if (!gateVerified) {
+          return {
+            ok: false,
+            status: 401,
+            json: async () => ({ status: 'error', message: 'Gate required' }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'success', data: { leaders: TEST_DIRECTORY_PROFILES } }),
+        } as Response;
+      }
+      if (typeof url === 'string' && url.includes('/api/auth/staff-access/gate')) {
+        const parsed = JSON.parse(String(init?.body || '{}'));
+        if (parsed.code === '134') {
+          gateVerified = true;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'success',
+              mode: 'administration',
+              data: { gateType: 'administration', gateToken: 'gate-tok-26' },
+            }),
+          } as Response;
+        }
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({ status: 'error', message: 'Invalid gate code' }),
+        } as Response;
+      }
+      if (typeof url === 'string' && url.includes('/api/auth/leader/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'success', data: { emailAuthEnabled: true, authMode: 'hybrid' } }),
+        } as Response;
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response;
+    });
+
+    render(<LeadershipOtpFlow isModal={false} gateUnlocked={true} requireAccessGate={true} />);
+
+    // Even when ?gate=1 prop is passed, 401 from /api/auth/leader/gate renders inline Gate screen and hides directory
+    await waitFor(() => {
+      expect(screen.getByText(/Administration Gate Required/i)).toBeDefined();
+    });
+    expect(screen.queryByRole('combobox')).toBeNull();
+
+    // Entering valid Administration Gate Code unlocks directory
+    const gateInput = screen.getByLabelText(/3-Digit Administration Gate Code/i);
+    fireEvent.change(gateInput, { target: { value: '134' } });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock Administration Sign-In/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox')).toBeDefined();
+    });
+    expect(window.sessionStorage.getItem('csc_admin_gate_token')).toBe('gate-tok-26');
+  });
 });

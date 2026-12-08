@@ -94,7 +94,7 @@ export function MobileFormSummaryCard({
             Form Completion Checklist
           </h4>
           <p className="text-[11px] text-slate-500">
-            Review all sections before final caseworker attestation
+            Review all sections before final field worker attestation
           </p>
         </div>
         <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 border border-teal-200">

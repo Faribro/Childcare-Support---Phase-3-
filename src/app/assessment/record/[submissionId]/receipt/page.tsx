@@ -72,7 +72,7 @@ export default function AssessmentReceiptPage() {
               India HIV/AIDS Alliance
             </div>
             <h1 className="text-lg font-bold text-slate-900 mt-0.5">
-              Assessment Intake Confirmation
+              Assessment Submission Confirmation
             </h1>
             <p className="text-xs text-slate-500 mt-1">Official Proof of Field Assessment Recording</p>
           </div>
@@ -111,7 +111,7 @@ export default function AssessmentReceiptPage() {
             <div className="flex items-center justify-between">
               <span className="text-slate-500">Submitting Role:</span>
               <span className="font-medium text-slate-800">
-                {record?.caseworker_name || record?.interviewer_name || 'Field Caseworker'}
+                {record?.caseworker_name || record?.interviewer_name || 'Field Worker'}
               </span>
             </div>
 

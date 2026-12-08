@@ -416,8 +416,13 @@ function onOpen(e) {
       .addToUi();
 
     ui.createMenu('Staff Access')
-      .addItem('State Code Invitation', 'menuOpenStateCodeInvitation')
-      .addItem('Send Administration Access Code', 'menuOpenAdminAccessModal')
+      .addItem('Administration: Preview Launch Welcome Email', 'menuOpenAdminAccessPreview')
+      .addItem('Administration: Send Launch Welcome Email', 'menuOpenAdminAccessModal')
+      .addSeparator()
+      .addItem('State Team: Preview State Welcome Email', 'menuOpenStateWelcomePreview')
+      .addItem('State Team: Send State Welcome Email', 'menuOpenStateCodeInvitation')
+      .addSeparator()
+      .addItem('View Invitation / Delivery Log', 'menuViewInvitationDeliveryLog')
       .addToUi();
   } catch (err) {
     Logger.log('onOpen UI menu could not be created: ' + err);
@@ -507,11 +512,6 @@ function doPost(e) {
   var requestId = 'req-' + Utilities.getUuid();
 
   try {
-    hasLock = lock.tryLock(LOCK_TIMEOUT_MS);
-    if (!hasLock) {
-      return errorResponse_('Server concurrency lock busy. Please retry.', 'UPSTREAM_UNAVAILABLE', 503, requestId);
-    }
-
     if (!e || !e.postData || !e.postData.contents) {
       return errorResponse_('Invalid submission: Empty payload.', 'VALIDATION_ERROR', 400, requestId);
     }
@@ -529,14 +529,15 @@ function doPost(e) {
 
     var action = payload.action || 'create';
 
-    // Allow minimal ping over POST without secret
+    // Fast stateless paths: never hold Sheet ScriptLock across ping or MailApp email dispatch,
+    // preventing circular self-deadlock when Sheet dialogs call Cloud Run -> doPost.
     if (action === 'ping') {
       return ContentService.createTextOutput(
         JSON.stringify({ status: 'ok', timestamp: new Date().toISOString() })
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // Dedicated Leadership OTP dispatch gateway (authenticated by DISPATCH_SECRET)
+    // Dedicated Leadership / Transactional Email dispatch gateways (authenticated by DISPATCH_SECRET)
     if (action === 'sendLinelistEmail') {
       return handleSendLinelistEmail_(payload);
     }
@@ -546,6 +547,12 @@ function doPost(e) {
         action === 'send_state_team_invitation' ||
         action === 'send_transactional_email') {
       return handleSendLeadershipOtp_(payload);
+    }
+
+    // Acquire ScriptLock only for stateful Sheet / Drive / ScriptProperties actions
+    hasLock = lock.tryLock(LOCK_TIMEOUT_MS);
+    if (!hasLock) {
+      return errorResponse_('Server concurrency lock busy. Please retry.', 'UPSTREAM_UNAVAILABLE', 503, requestId);
     }
 
     // One-time initialization of WEBHOOK_SECRET (strictly allowed only when unconfigured)
@@ -582,6 +589,72 @@ function doPost(e) {
     var auth = requireWebhookSecret_(payload, action, requestId);
     if (!auth.authorized) {
       return auth.response;
+    }
+
+    if (action === 'checkBridgeConfig') {
+      var bridgeProps = PropertiesService.getScriptProperties();
+      var rawBase = String(bridgeProps.getProperty('APP_BASE_URL') || '').trim();
+      var rawBridge = String(bridgeProps.getProperty('SHEET_INVITATION_BRIDGE_SECRET') || '').trim();
+      var cfgStatus = typeof getInvitationBridgeConfig_ === 'function' ? getInvitationBridgeConfig_() : { valid: false };
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'success',
+        appEnv: String(bridgeProps.getProperty('APP_ENV') || '').trim(),
+        targetSpreadsheetId: String(bridgeProps.getProperty('TARGET_SPREADSHEET_ID') || '').trim(),
+        appBaseUrl: rawBase,
+        hasBridgeSecret: Boolean(rawBridge),
+        bridgeSecretLength: rawBridge.length,
+        bridgeValid: Boolean(cfgStatus && cfgStatus.valid),
+        bridgeError: (cfgStatus && cfgStatus.error) || ''
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'setBridgeProperties') {
+      var propUpdates = {};
+      if (payload && typeof payload.appEnv === 'string' && payload.appEnv.trim()) {
+        var cleanEnv = payload.appEnv.trim().toLowerCase();
+        if (cleanEnv !== 'production' && cleanEnv !== 'staging') {
+          return errorResponse_('appEnv must be production or staging.', 'VALIDATION_ERROR', 400, requestId);
+        }
+        propUpdates.APP_ENV = cleanEnv;
+      }
+      if (payload && typeof payload.appBaseUrl === 'string') {
+        var cleanUrl = payload.appBaseUrl.trim().replace(/\/+$/, '');
+        if (!/^https:\/\/[a-zA-Z0-9.-]+(:\d+)?$/i.test(cleanUrl)) {
+          return errorResponse_('appBaseUrl must be a valid https:// origin URL.', 'VALIDATION_ERROR', 400, requestId);
+        }
+        propUpdates.APP_BASE_URL = cleanUrl;
+      }
+      if (payload && typeof payload.sheetInvitationBridgeSecret === 'string') {
+        var cleanSec = payload.sheetInvitationBridgeSecret.trim();
+        if (cleanSec.length < 32) {
+          return errorResponse_('sheetInvitationBridgeSecret must be at least 32 characters.', 'VALIDATION_ERROR', 400, requestId);
+        }
+        propUpdates.SHEET_INVITATION_BRIDGE_SECRET = cleanSec;
+      }
+      if (payload && typeof payload.targetSpreadsheetId === 'string' && payload.targetSpreadsheetId.trim()) {
+        var cleanSheetId = payload.targetSpreadsheetId.trim();
+        if (CONTROLLED_PURGE_ALLOWLIST_IDS.indexOf(cleanSheetId) === -1) {
+          return errorResponse_('targetSpreadsheetId not in allowlist.', 'SAFETY_VIOLATION', 403, requestId);
+        }
+        propUpdates.TARGET_SPREADSHEET_ID = cleanSheetId;
+      }
+      if (!Object.keys(propUpdates).length) {
+        return errorResponse_('No valid bridge property updates supplied.', 'VALIDATION_ERROR', 400, requestId);
+      }
+      var bridgePropSvc = PropertiesService.getScriptProperties();
+      Object.keys(propUpdates).forEach(function(k) {
+        bridgePropSvc.setProperty(k, propUpdates[k]);
+      });
+      var postCheck = typeof getInvitationBridgeConfig_ === 'function' ? getInvitationBridgeConfig_() : { valid: true };
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'success',
+        updatedKeys: Object.keys(propUpdates),
+        appEnv: String(PropertiesService.getScriptProperties().getProperty('APP_ENV') || ''),
+        appBaseUrl: String(PropertiesService.getScriptProperties().getProperty('APP_BASE_URL') || ''),
+        targetSpreadsheetId: String(PropertiesService.getScriptProperties().getProperty('TARGET_SPREADSHEET_ID') || ''),
+        bridgeValid: Boolean(postCheck && postCheck.valid),
+        bridgeError: (postCheck && postCheck.error) || ''
+      })).setMimeType(ContentService.MimeType.JSON);
     }
 
     // Enforce explicit destination configuration and environment safety before any write or read
@@ -631,8 +704,30 @@ function doPost(e) {
     }
 
     if (action === 'schemaAudit') {
-      var sAudit = schemaAudit_();
+      var sAudit = (payload && payload.targetSpreadsheetId)
+        ? schemaAuditForTarget_(payload.targetSpreadsheetId)
+        : schemaAudit_();
       return ContentService.createTextOutput(JSON.stringify(sAudit)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'buildHiddenStateCodesSheet') {
+      var targetDirSs = resolveAllowlistedSpreadsheetForOps_(payload && payload.targetSpreadsheetId);
+      if (targetDirSs && targetDirSs.error) {
+        return errorResponse_(targetDirSs.error, 'SAFETY_VIOLATION', 403, requestId);
+      }
+      var dirSsObj = targetDirSs ? targetDirSs.ss : getTargetSpreadsheet_();
+      var builtTab = typeof buildHiddenStateCodesDirectory_ === 'function'
+        ? buildHiddenStateCodesDirectory_(dirSsObj)
+        : null;
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          status: builtTab ? 'success' : 'error',
+          spreadsheetId: dirSsObj.getId(),
+          spreadsheetName: dirSsObj.getName(),
+          sheetName: builtTab && typeof builtTab.getName === 'function' ? builtTab.getName() : '_State_Codes',
+          isHidden: builtTab && typeof builtTab.isSheetHidden === 'function' ? builtTab.isSheetHidden() : true
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
     }
 
     if (action === 'driveAudit') {
@@ -685,7 +780,11 @@ function doPost(e) {
       if (payload.confirmPurge !== 'CONFIRM_PURGE_ALL_DATA_ROWS') {
         return errorResponse_('Destructive purge rejected: Missing explicit confirmation parameter confirmPurge.', 'VALIDATION_ERROR', 400, requestId);
       }
-      var clearPostResult = clearAllDataRows();
+      var clearTargetCheck = resolveAllowlistedSpreadsheetForOps_(payload && payload.targetSpreadsheetId);
+      if (clearTargetCheck && clearTargetCheck.error) {
+        return errorResponse_(clearTargetCheck.error, 'SAFETY_VIOLATION', 403, requestId);
+      }
+      var clearPostResult = clearAllDataRows(payload && payload.targetSpreadsheetId);
       return ContentService.createTextOutput(
         JSON.stringify(clearPostResult)
       ).setMimeType(ContentService.MimeType.JSON);
@@ -2121,7 +2220,7 @@ function handleUpdate_(payload) {
       }
     }
     var changedSummary = changedKeys.length > 0 ? changedKeys.join(', ') : (isUpsertNewRow ? 'Upsert initial record' : 'Record modified');
-    var editorName = payload.formSubmittedBy || payload.editor || payload.interviewerName || payload.organizationEmail || payload.userId || 'Caseworker';
+    var editorName = payload.formSubmittedBy || payload.editor || payload.interviewerName || payload.organizationEmail || payload.userId || 'Field Worker';
 
     revSheet.appendRow([
       String(targetId),
@@ -2446,15 +2545,72 @@ function getValidatedSheetSchema_() {
   };
 }
 
+function getValidatedSheetSchemaForSheet_(sheet) {
+  var totalCols = Math.max(sheet.getLastColumn(), COLUMN_HEADERS.length);
+  var hRowIdx = typeof HEADER_ROW_INDEX === 'number' ? HEADER_ROW_INDEX : 3;
+  var actualHeaders = sheet.getRange(hRowIdx, 1, 1, totalCols).getValues()[0];
+  var valid = true;
+  var missingHeaders = [];
+  var mismatches = [];
+
+  for (var i = 0; i < COLUMN_HEADERS.length; i++) {
+    var expected = String(COLUMN_HEADERS[i]).trim();
+    var actual = (actualHeaders[i] !== undefined && actualHeaders[i] !== null) ? String(actualHeaders[i]).trim() : '';
+    if (!actual) {
+      missingHeaders.push({ index: i + 1, expected: expected });
+      valid = false;
+    } else if (actual !== expected) {
+      var expNormalized = expected.replace(/\n/g, ' ').toLowerCase();
+      var actNormalized = actual.replace(/\n/g, ' ').toLowerCase();
+      if (expNormalized !== actNormalized) {
+        mismatches.push({ index: i + 1, expected: expected, actual: actual });
+        valid = false;
+      }
+    }
+  }
+
+  return {
+    valid: valid,
+    totalColumns: totalCols,
+    expectedColumns: COLUMN_HEADERS.length,
+    matchedColumns: COLUMN_HEADERS.length - missingHeaders.length - mismatches.length,
+    missingHeaders: missingHeaders,
+    mismatches: mismatches,
+    advancedServiceUsed: false
+  };
+}
+
 function schemaAudit_() {
-  var validation = getValidatedSheetSchema_();
-  var ctx = getSheetAndColMap_();
-  var sheet = ctx.sheet;
+  return schemaAuditForTarget_(null);
+}
+
+function schemaAuditForTarget_(explicitTargetSpreadsheetId) {
+  var targetOverride = resolveAllowlistedSpreadsheetForOps_(explicitTargetSpreadsheetId);
+  if (targetOverride && targetOverride.error) {
+    return { status: 'error', error: targetOverride.error };
+  }
+  var ss = targetOverride ? targetOverride.ss : getTargetSpreadsheet_();
+  var sheet = targetOverride
+    ? (ss.getSheetByName(PRIMARY_SHEET_NAME) || ss.getSheets()[0])
+    : getSheetAndColMap_().sheet;
+  var validation = targetOverride
+    ? getValidatedSheetSchemaForSheet_(sheet)
+    : getValidatedSheetSchema_();
   var lastRow = sheet.getLastRow();
   var dataRowCount = Math.max(0, lastRow - 3);
+  var rawSheets = typeof ss.getSheets === 'function' ? ss.getSheets() : [];
+  var tabs = rawSheets.map(function(tab) {
+    return {
+      name: tab.getName(),
+      isHidden: typeof tab.isSheetHidden === 'function' ? tab.isSheetHidden() : false,
+      lastRow: typeof tab.getLastRow === 'function' ? tab.getLastRow() : 0
+    };
+  });
 
   return {
     status: 'success',
+    spreadsheetId: ss.getId(),
+    spreadsheetName: ss.getName(),
     valid: validation.valid,
     totalColumns: validation.totalColumns,
     expectedColumns: validation.expectedColumns,
@@ -2465,8 +2621,9 @@ function schemaAudit_() {
     mismatches: validation.mismatches,
     advancedServiceUsed: validation.advancedServiceUsed,
     dataRowCount: dataRowCount,
-    headerRowIndex: ctx.headerRowIndex || HEADER_ROW_INDEX,
+    headerRowIndex: HEADER_ROW_INDEX,
     sheetName: sheet.getName(),
+    tabs: tabs,
     timestamp: new Date().toISOString()
   };
 }
@@ -2934,10 +3091,13 @@ function refreshPresentationAndReports_() {
       formatDataRow_(sheet, r);
     }
   }
+  if (typeof buildHiddenStateCodesDirectory_ === 'function') {
+    buildHiddenStateCodesDirectory_(ctx.ss);
+  }
 
   return {
     status: 'success',
-    message: 'Linelist presentation and header categories refreshed successfully.',
+    message: 'Linelist presentation, header categories, and hidden _State_Codes directory refreshed successfully.',
     totalRows: lastRow,
     columns: sheet.getLastColumn()
   };
@@ -4147,7 +4307,7 @@ function runSetupAndInsertSampleRows() {
     r[4] = s.consent;
     r[5] = processDocumentUpload_(PLACEHOLDER_DOCS.SIGNATURE, childFolder, 'Signature', s.uniqueId);
     r[6] = s.visitDate;
-    r[7] = 'Field Caseworker';
+    r[7] = 'Field Worker';
     r[8] = s.childName;
     r[9] = s.dob;
     r[10] = s.age;
@@ -4261,6 +4421,7 @@ function cleanupTestFolders_() {
       name.includes('SYN-') ||
       name.includes('E2E_TEST') ||
       name.includes('Test Caseworker') ||
+      name.includes('Test Field Worker') ||
       name.toLowerCase().startsWith('test ') ||
       name.toLowerCase().includes('dummy') ||
       name.toLowerCase().includes('synthetic')
@@ -4326,9 +4487,32 @@ function purgeAllStagingDriveFolders_() {
 }
 
 
-function clearAllDataRows() {
-  var ctx = getSheetAndColMap_();
-  var sheet = ctx.sheet;
+var CONTROLLED_PURGE_ALLOWLIST_IDS = [
+  '1tg1ROn5TbOumuCvpSlxG7OxhayYodnmoiA7qMPkbXfA',
+  '17Rm_U93nXilrvWu7LHBXlQ5LBC1f45Lydt76TIpiCg8',
+  '1HFgh-CMgvRCjvn7MsxF94Jqpuf10GxiwHasIbzE9WPI'
+];
+
+function resolveAllowlistedSpreadsheetForOps_(explicitId) {
+  if (!explicitId || typeof explicitId !== 'string' || !explicitId.trim()) {
+    return null;
+  }
+  var cleanId = explicitId.trim();
+  if (CONTROLLED_PURGE_ALLOWLIST_IDS.indexOf(cleanId) === -1) {
+    return { error: 'Target spreadsheetId is not in the controlled operations allowlist.' };
+  }
+  return { ss: SpreadsheetApp.openById(cleanId), id: cleanId };
+}
+
+function clearAllDataRows(explicitTargetSpreadsheetId) {
+  var targetOverride = resolveAllowlistedSpreadsheetForOps_(explicitTargetSpreadsheetId);
+  if (targetOverride && targetOverride.error) {
+    throw new Error(targetOverride.error);
+  }
+  var ss = targetOverride ? targetOverride.ss : getTargetSpreadsheet_();
+  var sheet = targetOverride
+    ? (ss.getSheetByName(PRIMARY_SHEET_NAME) || ss.getSheets()[0])
+    : getSheetAndColMap_().sheet;
   var lastRow = sheet.getLastRow();
   var count = 0;
   if (lastRow >= 4) {
@@ -4337,6 +4521,8 @@ function clearAllDataRows() {
   }
   return {
     status: 'success',
+    spreadsheetId: ss.getId(),
+    spreadsheetName: ss.getName(),
     message: 'Successfully purged ' + count + ' data row(s). 73-column headers preserved.',
     deletedCount: count,
     remainingRows: sheet.getLastRow(),
@@ -4920,6 +5106,88 @@ function errorResponse_(message, code, statusCode, requestId) {
  * - Zero logging of secrets, OTPs, or recipients
  * - Standardized, stable error codes
  */
+var SAFE_EMAIL_QUOTA_THRESHOLD = 5;
+var EMAIL_SPAM_NOTICE_TEXT = "Can't find this email? Check your spam or junk folder and mark it Not spam.";
+var STABLE_SENDER_NAME = 'Alliance Childcare Support';
+
+function stripHtmlForPlainText_(html) {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|h1|h2|h3|h4|li)>/gi, '\n')
+    .replace(/<\/td>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&rarr;/g, '->')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function ensurePlainTextWithNotice_(textVal, htmlVal, fallbackText) {
+  var plain = textVal ? String(textVal).trim() : '';
+  if (!plain && htmlVal) {
+    plain = stripHtmlForPlainText_(htmlVal);
+  }
+  if (!plain) {
+    plain = String(fallbackText || '').trim();
+  }
+  if (plain && plain.toLowerCase().indexOf('not spam') === -1) {
+    plain = plain + '\n\n' + EMAIL_SPAM_NOTICE_TEXT;
+  }
+  return plain;
+}
+
+function resolveSenderName_(payload) {
+  var raw = payload && payload.senderName ? String(payload.senderName).replace(/[\r\n]+/g, ' ').trim() : '';
+  return raw || STABLE_SENDER_NAME;
+}
+
+function resolveReplyToAddress_(payload, scriptProps) {
+  var emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  var candidates = [
+    payload && payload.replyTo,
+    scriptProps && scriptProps.getProperty('REPLY_TO_EMAIL'),
+    scriptProps && scriptProps.getProperty('ADMIN_NOTIFICATION_EMAIL'),
+  ];
+  try {
+    if (typeof Session !== 'undefined' && Session && typeof Session.getEffectiveUser === 'function') {
+      var effUser = Session.getEffectiveUser();
+      if (effUser && typeof effUser.getEmail === 'function') {
+        candidates.push(effUser.getEmail());
+      }
+    }
+  } catch (sessErr) {}
+
+  for (var i = 0; i < candidates.length; i++) {
+    var clean = candidates[i] ? String(candidates[i]).trim().toLowerCase() : '';
+    if (clean && emailPattern.test(clean)) {
+      return clean;
+    }
+  }
+  return 'support@allianceindia.org';
+}
+
+function hashEmailDedupKey_(raw) {
+  var str = String(raw || '');
+  try {
+    if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.computeDigest === 'function' && Utilities.DigestAlgorithm) {
+      var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, str, Utilities.Charset.UTF_8);
+      return bytes.map(function (b) {
+        var v = b < 0 ? b + 256 : b;
+        return (v < 16 ? '0' : '') + v.toString(16);
+      }).join('').slice(0, 40);
+    }
+  } catch (e) {}
+  return str.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+}
+
 function handleSendLeadershipOtp_(payload) {
   try {
     var scriptProps = PropertiesService.getScriptProperties();
@@ -4984,9 +5252,6 @@ function handleSendLeadershipOtp_(payload) {
       }
       isAllowedRecipient = allowedList.indexOf(recipient) !== -1;
     } else {
-      // State-team registration OTP, invitations, and transactional onboarding:
-      // Accepts all valid email domains (Alliance India, Gmail, Outlook, Yahoo, etc.)
-      // Abuse protection is guaranteed by caller DISPATCH_SECRET, server origin validation, and rate limits.
       isAllowedRecipient = true;
     }
 
@@ -4997,16 +5262,26 @@ function handleSendLeadershipOtp_(payload) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 5. Daily quota circuit breaker (Workspace: 1500/day, Consumer: 100/day)
+    // 5. Daily quota inspection, logging, and circuit breaker
     var remainingQuota = MailApp.getRemainingDailyQuota();
-    if (remainingQuota < 5) {
+    try {
+      if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+        Logger.log('[EMAIL_QUOTA] action=' + payload.action + ' quotaBefore=' + remainingQuota + ' threshold=' + SAFE_EMAIL_QUOTA_THRESHOLD);
+      }
+    } catch (logErr) {}
+
+    if (remainingQuota < SAFE_EMAIL_QUOTA_THRESHOLD) {
       return ContentService.createTextOutput(JSON.stringify({
         success: false,
-        error: 'AUTH_QUOTA_DEPLETED'
+        error: 'AUTH_QUOTA_DEPLETED',
+        code: 'QUOTA_BELOW_THRESHOLD',
+        remainingDailyQuota: remainingQuota,
+        minSafeThreshold: SAFE_EMAIL_QUOTA_THRESHOLD,
+        message: 'Daily email sending limit has reached its safety reserve (' + remainingQuota + ' remaining). Please try again later or contact Administration.'
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 6. Validate OTP payload exists
+    // 6. Validate OTP / transactional token payload exists
     var otp = (payload.otp) ? String(payload.otp).trim() : '';
     if (!otp) {
       return ContentService.createTextOutput(JSON.stringify({
@@ -5015,55 +5290,91 @@ function handleSendLeadershipOtp_(payload) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 7. Render professional templates & dispatch email
-    var subject = payload.subject || 'Alliance Childcare Support Portal - Verification Code';
-    var textBody = payload.text || payload.textBody || ('Your verification code is: ' + otp + '\n\n' +
+    // 7. Duplicate-send prevention for identical request/challenge
+    var rawDedup = (payload.idempotencyKey || payload.requestId)
+      ? String(payload.idempotencyKey || payload.requestId).trim()
+      : (payload.action + '|' + recipient + '|' + otp);
+    var dedupCacheKey = 'otp_dedup_' + hashEmailDedupKey_(rawDedup);
+    var scriptCache = null;
+    try {
+      if (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+        scriptCache = CacheService.getScriptCache();
+        var cachedStr = scriptCache.get(dedupCacheKey);
+        if (cachedStr) {
+          var cachedObj = JSON.parse(cachedStr);
+          return ContentService.createTextOutput(JSON.stringify({
+            success: true,
+            isDuplicate: true,
+            messageId: cachedObj.messageId || null,
+            remainingDailyQuota: remainingQuota
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+    } catch (cacheReadErr) {}
+
+    // 8. Render simplified multipart templates & dispatch email
+    var subject = payload.subject || 'Childcare Support verification code';
+    var defaultText = 'Your verification code is: ' + otp + '\n\n' +
       'This code will expire in 10 minutes.\n' +
-      'If you did not request this code, please disregard this email.');
+      'If you did not request this code, please ignore this email.\n\n' +
+      EMAIL_SPAM_NOTICE_TEXT;
 
-    var htmlBody = payload.html || payload.htmlBody || ('<div style="font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif; padding: 28px; background-color: #f8fafc; color: #1e293b;">' +
-      '<div style="max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 8px; border: 1px solid #e2e8f0; padding: 32px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">' +
-      '<div style="border-bottom: 2px solid #0284c7; padding-bottom: 16px; margin-bottom: 24px;">' +
-      '<h2 style="margin: 0; color: #0f172a; font-size: 20px; font-weight: 600;">India HIV/AIDS Alliance</h2>' +
-      '<p style="margin: 4px 0 0 0; color: #64748b; font-size: 14px;">Childcare Support Portal — Leadership Authentication</p>' +
-      '</div>' +
-      '<p style="font-size: 15px; line-height: 1.5; color: #334155;">Hello,</p>' +
-      '<p style="font-size: 15px; line-height: 1.5; color: #334155;">Use the one-time verification code below to complete your login to the Leadership Surveillance Portal:</p>' +
-      '<div style="background: #f1f5f9; border-radius: 8px; padding: 18px; margin: 24px 0; text-align: center; border: 1px dashed #cbd5e1;">' +
-      '<span style="font-family: Consolas, Monaco, monospace; font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #0f172a;">' + otp + '</span>' +
-      '</div>' +
-      '<p style="font-size: 14px; line-height: 1.5; color: #64748b;">This code is valid for <strong>10 minutes</strong>. For your security, do not forward or share this code with anyone.</p>' +
-      '<p style="font-size: 13px; line-height: 1.5; color: #94a3b8; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 16px;">If you did not request access to the portal, no action is required.</p>' +
-      '</div>' +
-      '</div>');
+    var rawHtml = payload.html || payload.htmlBody;
+    var defaultHtml = '<!DOCTYPE html><html lang="en"><body style="margin:0;padding:16px;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#1e293b;">' +
+      '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;padding:22px;">' +
+      '<p style="margin:0 0 12px 0;font-size:16px;font-weight:bold;color:#0f172a;">India HIV/AIDS Alliance - Childcare Support Portal</p>' +
+      '<p style="margin:0 0 14px 0;font-size:14px;color:#334155;">Use the one-time verification code below:</p>' +
+      '<p style="margin:0 0 16px 0;padding:12px 18px;background:#f8fafc;border:1px solid #cbd5e1;font-family:Consolas,monospace;font-size:26px;font-weight:bold;letter-spacing:4px;color:#0f172a;text-align:center;">' + otp + '</p>' +
+      '<p style="margin:0 0 8px 0;font-size:13px;color:#475569;">Valid for <strong>10 minutes</strong>. Do not share this code with anyone.</p>' +
+      '<p style="margin:0;font-size:12px;color:#475569;">' + EMAIL_SPAM_NOTICE_TEXT + '</p>' +
+      '</div></body></html>';
 
-    MailApp.sendEmail({
+    var htmlBody = rawHtml ? String(rawHtml) : defaultHtml;
+    var textBody = ensurePlainTextWithNotice_(payload.text || payload.textBody, htmlBody, defaultText);
+    var senderName = resolveSenderName_(payload);
+    var replyToAddress = resolveReplyToAddress_(payload, scriptProps);
+
+    var mailOptions = {
       to: recipient,
       subject: subject,
       body: textBody,
       htmlBody: htmlBody,
-      name: 'Alliance Childcare Support'
-    });
+      name: senderName,
+      replyTo: replyToAddress
+    };
+    MailApp.sendEmail(mailOptions);
 
     var quotaAfter = null;
     try {
       quotaAfter = MailApp.getRemainingDailyQuota();
+      if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+        Logger.log('[EMAIL_QUOTA] action=' + payload.action + ' sent=true quotaBefore=' + remainingQuota + ' quotaAfter=' + quotaAfter);
+      }
     } catch (qErr) {}
+
+    var messageId = 'gas-otp-' + Date.now();
+    try {
+      if (scriptCache) {
+        scriptCache.put(dedupCacheKey, JSON.stringify({ messageId: messageId, sentAt: new Date().toISOString() }), 600);
+      }
+    } catch (cacheWriteErr) {}
 
     return ContentService.createTextOutput(JSON.stringify({
       success: true,
-      remainingDailyQuota: quotaAfter
+      messageId: messageId,
+      remainingDailyQuota: quotaAfter,
+      senderName: senderName,
+      replyTo: replyToAddress
     })).setMimeType(ContentService.MimeType.JSON);
 
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
-      error: 'AUTH_DISPATCH_FAILED'
+      error: 'AUTH_DISPATCH_FAILED',
+      message: 'Failed to dispatch email through gateway.'
     })).setMimeType(ContentService.MimeType.JSON);
   }
 }
-
-
 
 function handleSendLinelistEmail_(payload) {
   try {
@@ -5096,16 +5407,47 @@ function handleSendLinelistEmail_(payload) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 3. Quota check
+    // 3. Quota inspection, logging, and threshold check
     var remainingQuota = MailApp.getRemainingDailyQuota();
-    if (remainingQuota < 2) {
+    try {
+      if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+        Logger.log('[EMAIL_QUOTA] action=sendLinelistEmail quotaBefore=' + remainingQuota + ' threshold=' + SAFE_EMAIL_QUOTA_THRESHOLD);
+      }
+    } catch (logErr) {}
+
+    if (remainingQuota < SAFE_EMAIL_QUOTA_THRESHOLD) {
       return ContentService.createTextOutput(JSON.stringify({
+        status: 'error',
         success: false,
-        error: 'QUOTA_DEPLETED'
+        error: 'QUOTA_DEPLETED',
+        code: 'QUOTA_BELOW_THRESHOLD',
+        remainingDailyQuota: remainingQuota,
+        message: 'Daily email sending limit has reached its safety reserve (' + remainingQuota + ' remaining). Please try again later.'
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 4. Decode base64 attachment
+    // 4. Duplicate-send check if caller passed idempotencyKey / requestId
+    var explicitIdem = payload.idempotencyKey || payload.requestId;
+    var linelistCacheKey = explicitIdem ? ('linelist_dedup_' + hashEmailDedupKey_(explicitIdem)) : null;
+    var scriptCache = null;
+    try {
+      if (linelistCacheKey && typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+        scriptCache = CacheService.getScriptCache();
+        var cachedStr = scriptCache.get(linelistCacheKey);
+        if (cachedStr) {
+          var cachedObj = JSON.parse(cachedStr);
+          return ContentService.createTextOutput(JSON.stringify({
+            status: 'success',
+            success: true,
+            isDuplicate: true,
+            messageId: cachedObj.messageId,
+            remainingDailyQuota: remainingQuota
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+    } catch (cacheReadErr) {}
+
+    // 5. Decode base64 attachment
     var filename = payload.filename || 'childcare_linelist.xlsx';
     var contentType = payload.contentType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     var attachments = [];
@@ -5115,21 +5457,47 @@ function handleSendLinelistEmail_(payload) {
     }
 
     var subject = payload.subject || 'Childcare Linelist Report';
-    var body = payload.bodyText || 'Please find attached the requested childcare linelist report.';
+    var rawBodyText = payload.bodyText || 'Please find attached the requested childcare linelist report.';
+    var body = ensurePlainTextWithNotice_(rawBodyText, payload.htmlBody || '', rawBodyText);
+    var htmlBody = payload.htmlBody || ('<!DOCTYPE html><html lang="en"><body style="font-family:Arial,Helvetica,sans-serif;color:#1e293b;padding:16px;">' +
+      '<p style="margin:0 0 10px 0;">' + rawBodyText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>' +
+      '<p style="margin:0;font-size:12px;color:#475569;">' + EMAIL_SPAM_NOTICE_TEXT + '</p>' +
+      '</body></html>');
+    var senderName = resolveSenderName_(payload);
+    var replyToAddress = resolveReplyToAddress_(payload, scriptProps);
 
     MailApp.sendEmail({
       to: recipient,
       subject: subject,
       body: body,
+      htmlBody: htmlBody,
       attachments: attachments,
-      name: 'Alliance Childcare Surveillance System'
+      name: senderName,
+      replyTo: replyToAddress
     });
 
+    var quotaAfter = null;
+    try {
+      quotaAfter = MailApp.getRemainingDailyQuota();
+      if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+        Logger.log('[EMAIL_QUOTA] action=sendLinelistEmail sent=true quotaBefore=' + remainingQuota + ' quotaAfter=' + quotaAfter);
+      }
+    } catch (qErr) {}
+
     var messageId = 'gas_msg_' + Date.now();
+    try {
+      if (scriptCache && linelistCacheKey) {
+        scriptCache.put(linelistCacheKey, JSON.stringify({ messageId: messageId, sentAt: new Date().toISOString() }), 600);
+      }
+    } catch (cacheWriteErr) {}
+
     return ContentService.createTextOutput(JSON.stringify({
       status: 'success',
       success: true,
-      messageId: messageId
+      messageId: messageId,
+      remainingDailyQuota: quotaAfter,
+      senderName: senderName,
+      replyTo: replyToAddress
     })).setMimeType(ContentService.MimeType.JSON);
 
   } catch (err) {

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Building2, CheckCircle2, AlertTriangle, ArrowRight, X } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, ArrowRight, X } from 'lucide-react';
 
 interface StateSR {
   id: string;
@@ -96,24 +96,16 @@ export function ProfileSrCompletionModal({
         className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-teal-100 overflow-hidden animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="bg-gradient-to-br from-teal-800 via-teal-700 to-emerald-800 px-6 py-5 text-white">
+        {/* Minimal Header */}
+        <div className="bg-white px-6 pt-5 pb-3.5 border-b border-slate-100 text-slate-900">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center">
-                <Building2 className="w-5 h-5 text-teal-100" />
-              </div>
-              <div>
-                <h2 id="sr-completion-title" className="text-base font-bold text-white">
-                  State Sub-Recipient (SR)
-                </h2>
-                <p className="text-xs text-teal-100/90">One-time profile completion step</p>
-              </div>
-            </div>
+            <h2 id="sr-completion-title" className="text-base font-bold text-slate-900">
+              State Sub-Recipient (SR)
+            </h2>
             <button
               type="button"
               onClick={onClose}
-              className="text-white/70 hover:text-white p-1 rounded-lg"
+              className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
               aria-label="Close"
             >
               <X className="w-5 h-5" />

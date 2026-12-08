@@ -106,6 +106,7 @@ export function setTestEmailOtpStore(store: FirestoreOtpStore): void {
 export async function requestFieldEmailOtp(params: {
   email: string;
   purpose?: 'login' | 'registration';
+  requestId?: string;
 }): Promise<{
   success: boolean;
   message: string;
@@ -192,15 +193,38 @@ export async function requestFieldEmailOtp(params: {
     ? `${existingProfile.firstName} ${existingProfile.lastName}`.trim()
     : undefined;
 
+  const cleanRequestId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
+  const idempotencyKey = cleanRequestId
+    ? `field-otp:${purpose}:${normEmail}:${cleanRequestId}`
+    : `field-otp:${purpose}:${normEmail}:${code}`;
+
   const emailRes = await sendFieldUserOtpEmail({
     to: normEmail,
     name: recipientName,
     code,
     expiryMinutes: 10,
     purpose,
+    idempotencyKey,
   });
 
   if (!emailRes.success && process.env.NODE_ENV !== 'test') {
+    logSecurityEvent({
+      actor: normEmail,
+      actorRole: 'FIELD_USER',
+      eventType: 'AUTH_FAILURE',
+      outcome: 'DENY',
+      details: `Failed to dispatch field worker email OTP (purpose=${purpose}, provider=${emailRes.provider}, quota=${emailRes.remainingDailyQuota ?? 'unknown'}) to ${redactEmail(normEmail)}: ${emailRes.error || 'unknown error'}`,
+    });
+    if (emailRes.isQuotaError) {
+      return {
+        success: false,
+        error:
+          'Daily email sending limit has been reached. Please try again later or contact your State Team coordinator.',
+        message:
+          'Daily email sending limit has been reached. Please try again later or contact your State Team coordinator.',
+        statusCode: 503,
+      };
+    }
     return {
       success: false,
       error: 'Unable to deliver verification email. Please check the address or try again in a few moments.',
@@ -214,7 +238,7 @@ export async function requestFieldEmailOtp(params: {
     actorRole: 'FIELD_USER',
     eventType: 'AUTH_SUCCESS',
     outcome: 'ALLOW',
-    details: `Dispatched field worker email OTP (purpose=${purpose}) to ${redactEmail(normEmail)}`,
+    details: `Dispatched field worker email OTP (purpose=${purpose}, provider=${emailRes.provider}, messageId=${emailRes.messageId || 'n/a'}, quota=${emailRes.remainingDailyQuota ?? 'unknown'}) to ${redactEmail(normEmail)}`,
   });
 
   return {
@@ -299,7 +323,7 @@ export async function verifyFieldEmailOtp(params: {
   if (!profile) {
     return {
       success: false,
-      error: 'No active caseworker profile found for this email address. Please register with your invitation code.',
+      error: 'No active field worker profile found for this email address. Please register with your invitation code.',
       statusCode: 404,
     };
   }

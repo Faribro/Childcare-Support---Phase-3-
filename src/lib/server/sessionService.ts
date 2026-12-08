@@ -176,7 +176,7 @@ const SYSTEM_ACCOUNTS: StoredUserAccount[] = [
   {
     id: 'field-mh-01',
     username: 'field_mh',
-    name: 'Maharashtra Field Caseworker (Pune)',
+    name: 'Maharashtra Field Worker (Pune)',
     role: 'FIELD_USER',
     allowedStates: ['Maharashtra'],
     allowedDistricts: ['Pune'],
@@ -347,7 +347,8 @@ export function verifySessionToken(token: string): SessionPayload | null {
 export async function authenticateUser(
   identifierOrUsername: string,
   plainPassword: string,
-  clientIp: string = 'unknown'
+  clientIp: string = 'unknown',
+  options?: { expectedState?: string }
 ): Promise<{ success: true; token: string; user: SessionPayload } | { success: false; error: string; statusCode: number }> {
   const now = Date.now();
   if (
@@ -423,8 +424,6 @@ export async function authenticateUser(
       return { success: false, error: 'Invalid username or password.', statusCode: 401 };
     }
 
-    await recordAuthAttempt(cleanIdentifier, clientIp, true);
-
     let role: AuthPolicyRole = 'STATE_REVIEWER';
     let allowedStates: string[] = [];
     let resolvedUserId = credential.id;
@@ -437,10 +436,11 @@ export async function authenticateUser(
         ? await getOnboardingStore().getStateTeamRegistrationByEmail(credential.accessIdentifier)
         : null;
       if (reg && (reg.status !== 'APPROVED' || !reg.emailVerified)) {
+        await recordAuthAttempt(cleanIdentifier, clientIp, false);
         return {
           success: false,
-          error: 'Your State Team access is pending Administration approval or has been revoked.',
-          statusCode: 403,
+          error: 'Invalid username or password.',
+          statusCode: 401,
         };
       }
       if (reg) {
@@ -451,6 +451,19 @@ export async function authenticateUser(
       const canonState = rawState
         ? (canonicalizeStateName(rawState) || rawState)
         : 'Maharashtra';
+
+      if (options?.expectedState && options.expectedState.trim()) {
+        const expectedCanon = canonicalizeStateName(options.expectedState) || options.expectedState.trim();
+        if (canonState !== expectedCanon) {
+          await recordAuthAttempt(cleanIdentifier, clientIp, false);
+          return {
+            success: false,
+            error: 'Invalid username or password.',
+            statusCode: 401,
+          };
+        }
+      }
+
       allowedStates = [canonState];
     } else if (credential.credentialKind === 'LEADERSHIP_EVALUATION') {
       role = 'LEADERSHIP';
@@ -459,6 +472,8 @@ export async function authenticateUser(
       role = 'ADMIN';
       allowedStates = ['*'];
     }
+
+    await recordAuthAttempt(cleanIdentifier, clientIp, true);
 
     const sessionPayload: SessionPayload = {
       userId: resolvedUserId,
@@ -530,7 +545,7 @@ export async function authenticateUser(
     legacyAccount = {
       id: 'field-mh-01',
       username: 'field_mh',
-      name: 'Maharashtra Field Caseworker (Pune)',
+      name: 'Maharashtra Field Worker (Pune)',
       role: 'FIELD_USER',
       allowedStates: ['Maharashtra'],
       allowedDistricts: ['Pune'],

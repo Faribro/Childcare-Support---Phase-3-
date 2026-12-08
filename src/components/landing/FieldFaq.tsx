@@ -14,7 +14,7 @@ const faqs: FaqItem[] = [
       'Yes, completely. The Child Nutrition & Support PWA was built offline-first. All 9 assessment sections—from demographics and caregiver consent to anthropometric calculations and education costs—run entirely inside your mobile browser. You only need a network connection when uploading finished records to the central database.',
   },
   {
-    question: 'What happens if my phone battery dies or the browser closes during an intake?',
+    question: 'What happens if my phone battery dies or the browser closes during a survey?',
     answer:
       'Draft progress is saved locally. Every field update, measurement, and note is committed to your phone\'s internal IndexedDB database. When you turn your phone back on and open the app, your active draft restores with previously entered answers intact.',
   },
@@ -51,7 +51,7 @@ export function FieldFaq() {
             Frequently asked field questions.
           </h2>
           <p className="mt-3 text-base sm:text-lg text-slate-700 font-medium">
-            Clear, honest answers for caseworkers, district supervisors, and partner organizations.
+            Clear, honest answers for field workers, district supervisors, and partner organizations.
           </p>
         </div>
 

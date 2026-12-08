@@ -53,7 +53,7 @@ export function DraftCard({ draft, onResume, onDelete }: DraftCardProps) {
 
         <div>
           <h4 className="text-sm font-bold text-[hsl(220,15%,15%)] break-words">
-            {draft.demographics?.childName || 'Draft Intake'} • <span className="font-mono text-teal-800 break-all">{draft.demographics?.artNumber || 'ID Pending'}</span>
+            {draft.demographics?.childName || 'Draft Survey'} • <span className="font-mono text-teal-800 break-all">{draft.demographics?.artNumber || 'ID Pending'}</span>
           </h4>
           <p className="text-xs text-[hsl(215,12%,45%)] mt-0.5 break-words">
             Caregiver: {draft.demographics?.caregiverName || 'Not recorded'} • Step {draft.stepIndex || 1} of 6
@@ -113,7 +113,7 @@ export function DraftCard({ draft, onResume, onDelete }: DraftCardProps) {
           onClick={() => onResume(draft.id || draft.uuid)}
           className="text-xs min-h-[44px] px-4 font-semibold shadow-xs bg-[hsl(210,80%,45%)] hover:bg-[hsl(210,80%,40%)] text-white rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer touch-target ml-auto"
         >
-          <span>Resume Intake</span>
+          <span>Resume Survey</span>
           <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
           </svg>

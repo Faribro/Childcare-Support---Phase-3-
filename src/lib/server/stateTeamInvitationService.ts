@@ -45,6 +45,7 @@ export interface IssueInvitationServiceInput {
   recipientName?: string;
   invitedEmail: string;
   assignedState: string;
+  organization?: string;
   issuedBy: string;
   actorRateKey: string;
   note?: string;
@@ -61,6 +62,7 @@ export type IssueInvitationServiceResult =
         id: string;
         invitedEmail: string;
         assignedState: string;
+        organization?: string;
         status: string;
         issuedBy: string;
         issuedAt: number;
@@ -190,6 +192,9 @@ export async function issueStateTeamAccessInvitationRecord(
     : '';
   const cleanEmail = (input.invitedEmail || '').trim().toLowerCase();
   const cleanStateRaw = (input.assignedState || '').trim();
+  const cleanOrg = typeof input.organization === 'string'
+    ? input.organization.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120)
+    : '';
 
   if (input.source === 'sheet_bridge') {
     if (!cleanName || cleanName.length < 2 || cleanName.length > 120) {
@@ -301,20 +306,29 @@ export async function issueStateTeamAccessInvitationRecord(
   const expiresAt = now + expiresInDays * 24 * 60 * 60 * 1000;
   const expiresAtIso = new Date(expiresAt).toISOString();
 
+  const noteParts: string[] = [];
+  if (input.note?.trim()) noteParts.push(input.note.trim());
+  else if (cleanName) noteParts.push(`Recipient: ${cleanName}`);
+  if (cleanOrg && !noteParts.some((p) => p.includes(cleanOrg))) {
+    noteParts.push(`Organization: ${cleanOrg}`);
+  }
+
   const invitation = await store.createStateTeamAccessInvitation({
     invitedEmail: cleanEmail,
     assignedState,
+    ...(cleanOrg ? { organization: cleanOrg } : {}),
     codeSalt: salt,
     codeVerifier: verifier,
     issuedBy: input.issuedBy,
     expiresAt,
-    note: input.note || (cleanName ? `Recipient: ${cleanName}` : undefined),
+    note: noteParts.join(' | ') || undefined,
   });
 
   const emailRes = await sendStateTeamAccessInvitationEmail({
     to: cleanEmail,
     recipientName: cleanName || undefined,
     assignedState,
+    ...(cleanOrg ? { organization: cleanOrg } : {}),
     plainCode,
     issuedBy: input.issuedBy,
     expiresAtIso,
@@ -344,6 +358,7 @@ export async function issueStateTeamAccessInvitationRecord(
           recipientName: cleanName || undefined,
           recipientEmail: cleanEmail,
           assignedState,
+          ...(cleanOrg ? { organization: cleanOrg } : {}),
           invitationId: invitation.id,
           expiresAtIso,
           source: input.source,

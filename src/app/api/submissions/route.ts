@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { completeSubmissionSchema } from '@/lib/validations/submissionSchema';
-import { canonicalSubmissionAdapter } from '@/lib/server/canonicalSubmissionAdapter';
+import {
+  canonicalSubmissionAdapter,
+  filterAuthorisedRecord,
+  type UserRole,
+} from '@/lib/server/canonicalSubmissionAdapter';
 import { validateServerSubmissionIntake } from '@/lib/server/intakeValidation';
 import { buildRateLimitHeaders, checkUserAwareRateLimit } from '@/lib/server/rateLimit';
 import { logServerError } from '@/lib/server/errorLogger';
@@ -288,9 +292,18 @@ export async function GET(req: NextRequest) {
     const effectiveDistrictFilter =
       districtParam && districtParam.toUpperCase() !== 'ALL'
         ? districtParam
-        : !effectiveScope.allowedDistricts.includes('*') && effectiveScope.allowedDistricts.length === 1
+        : effectiveScope.role !== 'FIELD_USER' &&
+            !effectiveScope.allowedDistricts.includes('*') &&
+            effectiveScope.allowedDistricts.length === 1
           ? effectiveScope.allowedDistricts[0]
           : districtParam;
+
+    const mapperRole: UserRole =
+      effectiveScope.role === 'FIELD_USER'
+        ? 'caseworker'
+        : effectiveScope.role === 'AUDITOR'
+          ? 'auditor'
+          : 'supervisor';
 
     const result = await canonicalSubmissionAdapter.listSubmissions({
       cursor,
@@ -299,6 +312,7 @@ export async function GET(req: NextRequest) {
       updatedAfter,
       state: effectiveStateFilter,
       district: effectiveDistrictFilter,
+      role: mapperRole,
     });
 
     if (result.status === 'error') {
@@ -325,7 +339,9 @@ export async function GET(req: NextRequest) {
     const rawRecords = result.data?.records || (Array.isArray(result.data) ? result.data : []);
 
     // Apply server-authoritative scope boundary (Issue #57)
-    let records = filterRecordsByScope(effectiveScope, rawRecords);
+    let records = filterRecordsByScope(effectiveScope, rawRecords).map((r: any) =>
+      filterAuthorisedRecord(r, mapperRole)
+    );
 
     // Apply explicit query filters (Issue #53)
     if (stateParam && stateParam.toUpperCase() !== 'ALL') {
@@ -531,6 +547,46 @@ export async function POST(req: NextRequest) {
           requestId,
         },
         { status: 422 }
+      );
+    }
+
+    const submittedState = String(
+      validation.data.demographics?.state ||
+      (validation.data as any).state ||
+      (rawBody as any)?.demographics?.state ||
+      (rawBody as any)?.state ||
+      ''
+    ).trim();
+
+    const canonicalSubmittedState = submittedState
+      ? canonicalizeStateName(submittedState) || submittedState
+      : '';
+
+    if (
+      scope.isVerified &&
+      scope.role === 'FIELD_USER' &&
+      scope.allowedStates.length > 0 &&
+      !scope.allowedStates.includes('*') &&
+      canonicalSubmittedState &&
+      !isStateAuthorized(scope, canonicalSubmittedState)
+    ) {
+      logSecurityEvent({
+        actor: scope.userId,
+        actorRole: scope.role,
+        eventType: 'SCOPE_VIOLATION',
+        outcome: 'DENY',
+        details: `Field worker attempted POST /api/submissions outside assigned state(s): submitted=${canonicalSubmittedState}, allowed=${scope.allowedStates.join(',')}`,
+      });
+      return NextResponse.json(
+        {
+          status: 'error',
+          code: 'FORBIDDEN_SCOPE',
+          message: `You are assigned to ${scope.allowedStates.join(', ')} and cannot submit surveys for ${canonicalSubmittedState}.`,
+          allowedStates: scope.allowedStates,
+          submittedState: canonicalSubmittedState,
+          requestId,
+        },
+        { status: 403 }
       );
     }
 
