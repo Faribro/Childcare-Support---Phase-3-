@@ -40,6 +40,11 @@ import { ImmersiveReaderControls, FORM_READING_SEQUENCE } from '@/components/ui/
 import { t, cleanLabel } from '@/lib/i18n/translations';
 import { saveDraft, deleteDraftByUuid } from '@/lib/db/draftRepository';
 import { hasMeaningfulAssessmentData } from '@/lib/assessment/draftSafety';
+import {
+  canPopBackToWorkspace,
+  clearNavigatedFromWorkspace,
+  navigateBackToWorkspace,
+} from '@/lib/navigation/workspaceHistory';
 import { BackDraftConfirmationModal } from '@/components/assessment/BackDraftConfirmationModal';
 import { completeSubmissionSchema } from '@/lib/validations/submissionSchema';
 import { handleSchemaValidationFailure } from '@/lib/validations/submissionValidationGuard';
@@ -57,6 +62,7 @@ import {
 import { enqueueCreate } from '@/features/submission/submissionQueueRepository';
 import { processQueue } from '@/features/submission/submissionWorker';
 import { waitForSubmissionOutcome } from '@/features/submission/submissionEvents';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { getCaregiverSignatureBlob } from '@/lib/db/dexieDb';
 import { generateAssessmentId } from '@/lib/utils/idGenerator';
 import {
@@ -363,18 +369,69 @@ export default function NewSinglePageAssessment() {
     organizationEmail: '',
   });
 
+  const hasPushedHistoryGuardRef = React.useRef(false);
+  const bypassPopStateRef = React.useRef(false);
+  const formDataRef = React.useRef(formData);
+  const hasSavedSignatureRef = React.useRef(hasSavedSignature);
+  const clientUuidRef = React.useRef(clientUuid);
+
+  useEffect(() => {
+    formDataRef.current = formData;
+  }, [formData]);
+
+  useEffect(() => {
+    hasSavedSignatureRef.current = hasSavedSignature;
+  }, [hasSavedSignature]);
+
+  useEffect(() => {
+    clientUuidRef.current = clientUuid;
+  }, [clientUuid]);
+
+  const armHistoryGuardIfNeeded = useCallback((meaningful: boolean) => {
+    if (typeof window === 'undefined' || typeof window.history?.pushState !== 'function') return;
+    if (meaningful && !hasPushedHistoryGuardRef.current) {
+      hasPushedHistoryGuardRef.current = true;
+      const baseState =
+        window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
+      window.history.pushState({ ...baseState, __cscUnsavedGuard: true }, '', window.location.href);
+    }
+  }, []);
+
+  const exitCleanlyTo = useCallback(
+    (targetUrl = '/app') => {
+      if (targetUrl === '/app' && typeof window !== 'undefined') {
+        if (hasPushedHistoryGuardRef.current) {
+          hasPushedHistoryGuardRef.current = false;
+          if (canPopBackToWorkspace() && typeof window.history?.go === 'function' && (window.history.length ?? 0) > 2) {
+            bypassPopStateRef.current = true;
+            clearNavigatedFromWorkspace();
+            window.history.go(-2);
+            return;
+          }
+          clearNavigatedFromWorkspace();
+          router.replace('/app');
+          return;
+        }
+        navigateBackToWorkspace(router, '/app');
+        return;
+      }
+      router.push(targetUrl);
+    },
+    [router]
+  );
+
   const handleRequestLeave = useCallback((targetUrl = '/app') => {
     const hasMeaningful = hasMeaningfulAssessmentData(formData, hasSavedSignature);
     if (!hasMeaningful) {
       if (clientUuid) {
         deleteDraftByUuid(clientUuid).catch(() => {});
       }
-      router.push(targetUrl);
+      exitCleanlyTo(targetUrl);
       return;
     }
     setPendingExitUrl(targetUrl);
     setShowBackConfirmModal(true);
-  }, [formData, hasSavedSignature, clientUuid, router]);
+  }, [formData, hasSavedSignature, clientUuid, exitCleanlyTo]);
 
   const handleModalSaveDraft = async () => {
     setIsModalSaving(true);
@@ -385,11 +442,11 @@ export default function NewSinglePageAssessment() {
         setSaveStatus('saved');
       }
       setShowBackConfirmModal(false);
-      router.push(pendingExitUrl);
+      exitCleanlyTo(pendingExitUrl);
     } catch (err) {
       console.error('Failed to save draft on exit:', err);
       setShowBackConfirmModal(false);
-      router.push(pendingExitUrl);
+      exitCleanlyTo(pendingExitUrl);
     } finally {
       setIsModalSaving(false);
     }
@@ -400,34 +457,49 @@ export default function NewSinglePageAssessment() {
       await deleteDraftByUuid(clientUuid);
     }
     setShowBackConfirmModal(false);
-    router.push(pendingExitUrl);
+    exitCleanlyTo(pendingExitUrl);
   };
 
   const handleModalContinueEditing = () => {
     setShowBackConfirmModal(false);
+    const meaningful = hasMeaningfulAssessmentData(formDataRef.current, hasSavedSignatureRef.current);
+    armHistoryGuardIfNeeded(meaningful);
   };
 
-  // Intercept browser back button (popstate)
+  // Arm history sentinel only once when user actually enters meaningful data (never on blank forms)
+  useEffect(() => {
+    const meaningful = hasMeaningfulAssessmentData(formData, hasSavedSignature);
+    if (meaningful && !showBackConfirmModal) {
+      armHistoryGuardIfNeeded(true);
+    }
+  }, [formData, hasSavedSignature, showBackConfirmModal, armHistoryGuardIfNeeded]);
+
+  // Intercept browser back button cleanly without pushing redundant history entries
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const handlePopState = () => {
-      const hasMeaningful = hasMeaningfulAssessmentData(formData, hasSavedSignature);
-      if (hasMeaningful) {
-        window.history.pushState(null, '', window.location.href);
+      if (bypassPopStateRef.current) {
+        bypassPopStateRef.current = false;
+        return;
+      }
+      const meaningful = hasMeaningfulAssessmentData(formDataRef.current, hasSavedSignatureRef.current);
+      if (meaningful) {
+        hasPushedHistoryGuardRef.current = false;
         setPendingExitUrl('/app');
         setShowBackConfirmModal(true);
       } else {
-        if (clientUuid) {
-          deleteDraftByUuid(clientUuid).catch(() => {});
+        hasPushedHistoryGuardRef.current = false;
+        clearNavigatedFromWorkspace();
+        if (clientUuidRef.current) {
+          deleteDraftByUuid(clientUuidRef.current).catch(() => {});
         }
       }
     };
 
-    window.history.pushState(null, '', window.location.href);
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [formData, hasSavedSignature, clientUuid]);
+  }, []);
 
   const handleCategoryStepBack = useCallback(() => {
     if (hasEverContinued) {
@@ -1019,6 +1091,7 @@ export default function NewSinglePageAssessment() {
 
   // Validation & Submission Engine
   const handleSubmit = async () => {
+    cosmicSound.primeFromGesture();
     setFormError(null);
     setIsSubmitting(true);
 
@@ -2058,65 +2131,24 @@ export default function NewSinglePageAssessment() {
         {isSectionApplicable('banking', selectedCategories) && (
         <section id="sec-banking" className={`neon-section relative pt-2.5 sm:pt-3 px-3 sm:px-6 pb-5 sm:pb-6 pr-3 sm:pr-13 space-y-4 scroll-mt-20 ${SC.banking.bg}`} style={{"--neon-mid":SC.banking.neonMid,"--neon-far":SC.banking.neonFar,"--neon-border":SC.banking.neonBorder} as React.CSSProperties}>
           <SectionVerticalTitle number={sectionStepNumbers['banking'] || '03'} title={t('sec_banking', currentLanguage)} colorScheme={SC.banking} />
-          <SectionHeader prefix="Secure " emphasis="banking" suffix=" & payment details" emphasisColor="text-amber-600" borderColor="border-amber-100/80" eyebrowColor="text-amber-500/90" errorCount={errorsBySection['banking']?.length || 0} />
+          <SectionHeader prefix="Identity " emphasis="documents" suffix=" & verification" emphasisColor="text-amber-600" borderColor="border-amber-100/80" eyebrowColor="text-amber-500/90" errorCount={errorsBySection['banking']?.length || 0} />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-            <div id="q-bank-holder" className={`sm:col-span-2 ${getHighlightClass('q-bank-holder')}`}>
-              <Input
-                label={t('bank_acc_holder', currentLanguage)}
-                value={formData.bankAccountHolderName}
-                onChange={(e) => setFormData({ ...formData, bankAccountHolderName: e.target.value })}
-                placeholder="Name as printed in passbook"
-              />
-            </div>
-
-            <div id="q-bank-num" className={`sm:col-span-2 ${getHighlightClass('q-bank-num')}`}>
-              <Input
-                label={t('bank_acc_num', currentLanguage)}
-                value={formData.bankAccountNumber}
-                onChange={(e) => setFormData({ ...formData, bankAccountNumber: e.target.value })}
-                placeholder="e.g. 10023456789"
-              />
-            </div>
-
-            <div id="q-bank-ifsc" className={`sm:col-span-2 ${getHighlightClass('q-bank-ifsc')}`}>
-              <Input
-                label={t('bank_ifsc', currentLanguage)}
-                value={formData.bankIfscCode}
-                onChange={(e) => setFormData({ ...formData, bankIfscCode: e.target.value.toUpperCase() })}
-                placeholder="e.g. SBIN0001234"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <Input
-                label="BANK LINKED MOBILE NUMBER"
-                type="tel"
-                maxLength={10}
-                value={formData.bankLinkedMobileNumber}
-                onChange={(e) =>
-                  setFormData({ ...formData, bankLinkedMobileNumber: e.target.value.replace(/\D/g, '') })
-                }
-                placeholder="e.g. 9822012345"
-              />
-            </div>
+          {/* Post-approval bank deferral notice: bank account & passbook are captured only after Leadership approval */}
+          <div
+            data-testid="bank-deferred-notice"
+            className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 space-y-0.5"
+          >
+            <p className="font-bold">Bank details will be collected after approval.</p>
+            <p className="text-[11px] font-medium text-amber-900">
+              बैंक विवरण स्वीकृति के बाद एकत्र किए जाएंगे।
+            </p>
+            <p className="text-[11px] text-amber-800/90">
+              Please upload the Aadhaar Card and Child Passport Size Photo below now. Bank account details and Passbook photo will unlock in your Approved - Bank pending queue after approval.
+            </p>
           </div>
 
-          {/* Verification Photo Attachments */}
-          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <PhotoUpload
-              id="banking-passbookPhotoUrl"
-              label="PASSBOOK FRONT PAGE PHOTO"
-              value={formData.passbookPhotoUrl}
-              onChange={(url) => setFormData((prev) => ({ ...prev, passbookPhotoUrl: url || '' }))}
-              allowNotAvailable={true}
-              notAvailable={formData.passbookNotAvailable}
-              onNotAvailableChange={(checked) => setFormData((prev) => ({ ...prev, passbookNotAvailable: checked }))}
-              notAvailableReason={formData.passbookNotAvailableReason}
-              onNotAvailableReasonChange={(reason) => setFormData((prev) => ({ ...prev, passbookNotAvailableReason: reason }))}
-              error={errorsByField['banking-passbookPhotoUrl']?.message}
-            />
-
+          {/* Verification Photo Attachments (Aadhaar & Child Photo only pre-approval) */}
+          <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <PhotoUpload
               id="banking-aadhaarCardPhotoUrl"
               label="AADHAAR CARD PHOTO"

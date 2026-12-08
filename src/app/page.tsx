@@ -47,7 +47,7 @@ export default function LandingPage() {
       setInstallSuccess(true);
       setShowInstallModal(false);
       setTimeout(() => {
-        router.push('/app');
+        router.replace('/app');
       }, 1500);
     }
     return result;

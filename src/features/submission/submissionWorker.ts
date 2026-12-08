@@ -185,6 +185,8 @@ async function handleCreate(
         version: existing.version,
         requestId: correlationId,
         correlationId,
+        operation: 'CREATE',
+        displayRef: (item.payload as any)?.demographics?.artNumber || (item.payload as any)?.uniqueId || existing.remoteSubmissionId,
         timestamp: new Date().toISOString(),
       });
 
@@ -301,6 +303,8 @@ async function handleCreate(
       version: ack.version,
       requestId: ack.requestId,
       correlationId,
+      operation: 'CREATE',
+      displayRef: payload?.demographics?.artNumber || payload?.uniqueId || ack.remoteSubmissionId,
       timestamp: new Date().toISOString(),
     });
 
@@ -349,6 +353,8 @@ async function handleCreate(
         version: reconciled.version,
         requestId: correlationId,
         correlationId,
+        operation: 'CREATE',
+        displayRef: payload?.demographics?.artNumber || payload?.uniqueId || reconciled.remoteSubmissionId,
         timestamp: new Date().toISOString(),
       });
 
@@ -547,6 +553,8 @@ async function handleUpdate(
       version: ack.version,
       requestId: ack.requestId,
       correlationId,
+      operation: 'UPDATE',
+      displayRef: payload?.uniqueId || payload?.demographics?.artNumber || ack.remoteSubmissionId,
       timestamp: new Date().toISOString(),
     });
 

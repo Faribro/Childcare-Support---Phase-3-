@@ -50,9 +50,14 @@ function buildFallbackRecordFromRow(row: EvaluationBeneficiaryRow): Record<strin
   const verifiedLower = ((row as any).verifiedDocs || []).map((v: string) => v.toLowerCase());
   const isVerified = (needle: string) => verifiedLower.some((v: string) => v.includes(needle));
 
+  const isSchoolEnrolled = Boolean((row as any).schoolEnrolled);
+
   return {
     childName: row.childName,
     schoolType: row.schoolType,
+    educationStatus: (row as any).educationStatus,
+    school_enrolled: isSchoolEnrolled,
+    documentStatus: (row as any).documentStatus,
     state: row.state,
     district: row.district,
     approval: row.approvalStatus === 'approved' ? 'Approved' : row.approvalStatus === 'rejected' ? 'Rejected' : 'Pending',
@@ -63,8 +68,8 @@ function buildFallbackRecordFromRow(row: EvaluationBeneficiaryRow): Record<strin
     aadhaarCardPhotoUrl: isMissing('aadhaar') ? '' : 'asset://uploaded-aadhaar',
     childPhotoUrl: isMissing('photo') ? '' : 'asset://uploaded-photo',
     signatureDataUrl: isMissing('signature') || isMissing('consent') ? '' : 'asset://uploaded-signature',
-    feeReceiptPhotoUrl: isMissing('fee') || isMissing('school') ? '' : 'asset://uploaded-fee',
-    marksheetPhotoUrl: isMissing('marksheet') ? '' : 'asset://uploaded-marksheet',
+    feeReceiptPhotoUrl: isMissing('fee') || isMissing('school') ? '' : (isSchoolEnrolled ? 'asset://uploaded-fee' : ''),
+    marksheetPhotoUrl: isMissing('marksheet') ? '' : (isSchoolEnrolled ? 'asset://uploaded-marksheet' : ''),
     passbookPhotoUrl: isMissing('passbook') || isMissing('bank') ? '' : 'asset://uploaded-passbook',
     isAadhaarVerified: isVerified('aadhaar'),
     isPhotoVerified: isVerified('photo'),

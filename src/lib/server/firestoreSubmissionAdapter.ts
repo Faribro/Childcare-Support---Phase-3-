@@ -23,6 +23,7 @@ import type {
 } from './canonicalSubmissionAdapter';
 import type { CompleteSubmissionPayload, PatchSubmissionPayload } from '@/lib/validations/submissionSchema';
 import { canonicalizeStateName, getStateQueryVariants } from '@/lib/constants/stateNormalization';
+import { resolveConsolidatedDocuments, extractEducationStatusString } from '@/lib/read-model/beneficiaryReadiness';
 import { computeSubmissionRowHash, stampSubmissionRowIntegrity } from './submissionRowHash';
 import {
   GcsStorageService,
@@ -1727,6 +1728,8 @@ export class FirestoreSubmissionAdapter {
     const res = await this.listSubmissions(params, session);
     const dtos: SupervisorListDTO[] = res.items.map((i: any) => {
       const p = i.payload || {};
+      const consolidatedDocs = resolveConsolidatedDocuments({ ...p, ...i, payload: p }).docs;
+      const resolvedEduStatus = extractEducationStatusString({ ...p, ...i, payload: p });
       return {
         uniqueId: i.uniqueId || i.id,
         remoteSubmissionId: i.id,
@@ -1735,18 +1738,7 @@ export class FirestoreSubmissionAdapter {
         submissionTime: i.submissionTime || '',
         submittedBy: i.submittedBy || '',
         consentObtained: p.consentObtained || 'Yes',
-        hasSignature: Boolean(
-          i.signatureDataUrl ||
-          i.signatureUrl ||
-          p.signatureDataUrl ||
-          p.signatureUrl ||
-          p.signatureLink ||
-          p.signaturePhotoUrl ||
-          p.caregiverConsent?.signatureDataUrl ||
-          p.caregiverConsent?.signatureUrl ||
-          p.consent?.signatureDataUrl ||
-          p.consent?.caregiverSignature
-        ),
+        hasSignature: consolidatedDocs.caregiverSignature.present,
         visitDate: p.visitDate || '',
         interviewerName: i.submittedBy || '',
         childName: i.childName || '',
@@ -1765,25 +1757,9 @@ export class FirestoreSubmissionAdapter {
         bankIfsc: p.bankIfsc || '',
         bankMobile: p.bankMobile || '',
         maskedAadhaar: p.aadhaarNumber ? '••••••••••••' : '',
-        hasPassbook: Boolean(
-          i.passbookPhotoUrl ||
-          p.passbookPhotoUrl ||
-          p.passbookLink ||
-          p.bankingAndKyc?.passbookPhotoUrl
-        ),
-        hasAadhaar: Boolean(
-          i.aadhaarCardPhotoUrl ||
-          p.aadhaarCardPhotoUrl ||
-          p.aadhaarPhotoUrl ||
-          p.aadhaarLink ||
-          p.bankingAndKyc?.aadhaarCardPhotoUrl
-        ),
-        hasChildPhoto: Boolean(
-          i.childPhotoUrl ||
-          p.childPhotoUrl ||
-          p.childPhotoLink ||
-          p.bankingAndKyc?.childPhotoUrl
-        ),
+        hasPassbook: consolidatedDocs.passbookPhoto.present,
+        hasAadhaar: consolidatedDocs.aadhaarCardPhoto.present,
+        hasChildPhoto: consolidatedDocs.childPhoto.present,
         householdMembers: Number(p.householdMembers) || 0,
         noOfChildren: Number(p.noOfChildren) || 0,
         monthlyIncome: Number(p.monthlyIncome) || 0,
@@ -1801,24 +1777,13 @@ export class FirestoreSubmissionAdapter {
         vlStatus: i.vlStatus || '',
         vlDate: p.vlDate || '',
         vlCategory: p.vlCategory || '',
-        educationStatus: p.educationStatus || '',
+        educationStatus: resolvedEduStatus || p.educationStatus || '',
         schoolName: p.schoolName || '',
         currentClass: p.currentClass || '',
         attendanceStatus: i.attendanceStatus || '',
         totalAnnualEducationCost: Number(p.totalAnnualEducationCost) || 0,
-        hasFeeReceipt: Boolean(
-          i.feeReceiptPhotoUrl ||
-          p.feeReceiptPhotoUrl ||
-          p.feeReceiptUrl ||
-          p.feeReceiptLink ||
-          p.educationExpenses?.feeReceiptPhotoUrl
-        ),
-        hasMarksheet: Boolean(
-          i.marksheetPhotoUrl ||
-          p.marksheetPhotoUrl ||
-          p.marksheetPhotoLink ||
-          p.educationExpenses?.marksheetPhotoUrl
-        ),
+        hasFeeReceipt: consolidatedDocs.feeReceiptPhoto.present,
+        hasMarksheet: consolidatedDocs.marksheetPhoto.present,
         remarks: p.remarks || '',
         approvedAllianceIndia: p.approvedAllianceIndia || '',
         reviewConfirmed: Boolean(p.reviewConfirmed),

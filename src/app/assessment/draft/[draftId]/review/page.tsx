@@ -10,6 +10,7 @@ import { getDraftByAnyId } from '@/lib/db/draftRepository';
 import { enqueueCreate } from '@/features/submission/submissionQueueRepository';
 import { processQueue } from '@/features/submission/submissionWorker';
 import { waitForSubmissionOutcome } from '@/features/submission/submissionEvents';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { getCaregiverSignatureBlob } from '@/lib/db/dexieDb';
 import { isValidUuidV4, generateUuidV4 } from '@/features/submission/submissionTypes';
 import { completeSubmissionSchema } from '@/lib/validations/submissionSchema';
@@ -178,6 +179,7 @@ export default function DraftReviewPage() {
   }, [record?.educationSupportRequired]);
 
   const handleQueueForSync = async () => {
+    cosmicSound.primeFromGesture();
     if (!record) return;
     if (!consentConfirmed) {
       setError('Please confirm the verification attestation before submitting.');

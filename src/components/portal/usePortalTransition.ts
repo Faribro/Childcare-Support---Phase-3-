@@ -13,6 +13,7 @@ import {
 } from '@/lib/portal/portalWarmCache';
 import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { triggerHaptic } from '@/hooks/useMobileTouch';
+import { markNavigatedFromWorkspace } from '@/lib/navigation/workspaceHistory';
 
 export interface UsePortalTransitionOptions {
   router: RouterPrefetchLike;
@@ -171,6 +172,7 @@ export function usePortalTransition(
       }
 
       try {
+        markNavigatedFromWorkspace();
         if (isOffline && typeof window !== 'undefined') {
           window.location.assign(def.href);
         } else if (typeof (router as any)?.push === 'function') {

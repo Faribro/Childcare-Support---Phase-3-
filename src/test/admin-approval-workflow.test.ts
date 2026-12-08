@@ -380,7 +380,7 @@ describe('Administrator Review & Approval Workflow (End-to-End)', () => {
     expect(resJson.status).toBe('success');
     expect(resJson.data.providerAccepted).toBe(true);
     expect(resJson.data.recipient).toBe('fsayyed@allianceindia.org');
-    expect(resJson.data.reviewUrl).toBe(`https://childcare-support-phase-3.vercel.app/supervisor/registrations?id=${reg.id}`);
+    expect(resJson.data.reviewUrl).toBe(`https://childcare.allianceindia.org/supervisor/registrations?id=${reg.id}`);
 
     const emails = MockEmailStore.getAll().filter((e) => e.to === 'fsayyed@allianceindia.org');
     expect(emails.length).toBe(1);

@@ -23,6 +23,8 @@ import { DistrictCombobox } from '@/components/forms/DistrictCombobox';
 import { setEvaluationUnlocked } from '@/lib/auth/evaluationAccess';
 import { platformRegistry } from '@/lib/platform/platformRegistry';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
+import { triggerServerConfirmedCelebration } from '@/lib/audio/confirmationCue';
 
 const SPAM_CHECK_NOTICE =
   "Can't find this email? Check your spam or junk folder and mark it Not spam.";
@@ -237,6 +239,7 @@ export function WelcomeKiteOnboardingModal({
 
   const handleVerifySignInOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    cosmicSound.primeFromGesture();
     const cleanCode = signInCode.trim();
     if (!cleanCode || cleanCode.length !== 6 || !/^\d{6}$/.test(cleanCode)) {
       setErrorMessage('Please enter the 6-digit numeric verification code.');
@@ -306,14 +309,19 @@ export function WelcomeKiteOnboardingModal({
       }
 
       setIsSigningIn(false);
+      triggerServerConfirmedCelebration({
+        kind: 'signin',
+        serverConfirmed: true,
+        displayRef: profile?.name,
+        subtitleEn: 'Signed in cleanly.',
+        subtitleHi: 'साइन इन सफल हुआ।',
+      });
       onSuccess?.();
       onClose();
-      router.push('/app');
-      if (typeof window !== 'undefined' && process.env.NODE_ENV !== 'test') {
-        try {
-          window.location.reload();
-        } catch (_) {}
+      if (!onSuccess) {
+        router.replace('/app');
       }
+      router.refresh?.();
     } catch {
       setErrorMessage('Network or server error during sign-in. Please try again.');
       setIsSigningIn(false);
@@ -420,14 +428,19 @@ export function WelcomeKiteOnboardingModal({
 
       setIsLoading(false);
       setIsVerifyingRegOtp(false);
+      triggerServerConfirmedCelebration({
+        kind: 'otp',
+        serverConfirmed: true,
+        displayRef: data.profile?.name,
+        subtitleEn: 'Account verified. Welcome!',
+        subtitleHi: 'खाता सत्यापित हो गया। स्वागत है!',
+      });
       onSuccess?.();
       onClose();
-      router.push(data.redirectUrl || '/assessment/new');
-      if (typeof window !== 'undefined' && process.env.NODE_ENV !== 'test') {
-        try {
-          window.location.reload();
-        } catch (_) {}
+      if (!onSuccess) {
+        router.replace(data.redirectUrl || '/assessment/new');
       }
+      router.refresh?.();
     } catch {
       setErrorMessage('Network or server error completing profile. Please try again.');
       setIsLoading(false);
@@ -529,6 +542,7 @@ export function WelcomeKiteOnboardingModal({
 
   const handleVerifyRegOtpAndSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    cosmicSound.primeFromGesture();
     const cleanCode = regOtp.trim();
     if (!cleanCode || cleanCode.length !== 6 || !/^\d{6}$/.test(cleanCode)) {
       setErrorMessage('Please enter the 6-digit numeric verification code.');

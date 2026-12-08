@@ -66,11 +66,87 @@ export function AnimatedHeartUnlock({
   const pumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef<boolean>(true);
+  const scrollLockRef = useRef<{
+    locked: boolean;
+    scrollY: number;
+    htmlOverflow: string;
+    htmlOverscrollY: string;
+    bodyOverflow: string;
+    bodyOverscrollY: string;
+    bodyPaddingRight: string;
+    bodyPosition: string;
+    bodyTop: string;
+    bodyLeft: string;
+    bodyRight: string;
+    bodyWidth: string;
+  } | null>(null);
 
-  const updateStatus = useCallback((next: HeartStatus) => {
-    statusRef.current = next;
-    setStatus(next);
+  const releaseBackgroundScrollLock = useCallback(() => {
+    if (typeof document === 'undefined' || !scrollLockRef.current?.locked) return;
+    const saved = scrollLockRef.current;
+    document.documentElement.style.overflow = saved.htmlOverflow;
+    document.documentElement.style.overscrollBehaviorY = saved.htmlOverscrollY;
+    document.body.style.overflow = saved.bodyOverflow;
+    document.body.style.overscrollBehaviorY = saved.bodyOverscrollY;
+    document.body.style.paddingRight = saved.bodyPaddingRight;
+    document.body.style.position = saved.bodyPosition;
+    document.body.style.top = saved.bodyTop;
+    document.body.style.left = saved.bodyLeft;
+    document.body.style.right = saved.bodyRight;
+    document.body.style.width = saved.bodyWidth;
+    scrollLockRef.current = null;
+    if (saved.scrollY > 0 && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, saved.scrollY);
+    }
   }, []);
+
+  const acquireBackgroundScrollLock = useCallback(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (scrollLockRef.current?.locked) return;
+    const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const scrollbarGap = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+    const saved = {
+      locked: true,
+      scrollY,
+      htmlOverflow: document.documentElement.style.overflow,
+      htmlOverscrollY: document.documentElement.style.overscrollBehaviorY,
+      bodyOverflow: document.body.style.overflow,
+      bodyOverscrollY: document.body.style.overscrollBehaviorY,
+      bodyPaddingRight: document.body.style.paddingRight,
+      bodyPosition: document.body.style.position,
+      bodyTop: document.body.style.top,
+      bodyLeft: document.body.style.left,
+      bodyRight: document.body.style.right,
+      bodyWidth: document.body.style.width,
+    };
+    scrollLockRef.current = saved;
+    document.documentElement.style.overflow = 'hidden';
+    document.documentElement.style.overscrollBehaviorY = 'contain';
+    document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehaviorY = 'contain';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${scrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
+    if (scrollbarGap > 0) {
+      const currentPad = parseFloat(window.getComputedStyle(document.body).paddingRight || '0') || 0;
+      document.body.style.paddingRight = `${currentPad + scrollbarGap}px`;
+    }
+  }, []);
+
+  const updateStatus = useCallback(
+    (next: HeartStatus) => {
+      statusRef.current = next;
+      setStatus(next);
+      if (next === 'tapping' || next === 'locked-slot' || next === 'verifying') {
+        acquireBackgroundScrollLock();
+      } else {
+        releaseBackgroundScrollLock();
+      }
+    },
+    [acquireBackgroundScrollLock, releaseBackgroundScrollLock]
+  );
 
   const clearSequenceTimers = useCallback(() => {
     if (commitTimerRef.current) {
@@ -89,15 +165,22 @@ export function AnimatedHeartUnlock({
 
   useEffect(() => {
     mountedRef.current = true;
+    const handleWindowBlur = () => {
+      releaseBackgroundScrollLock();
+    };
+    // Ensure background scroll lock releases cleanly if window loses focus without resetting tap sequence on scroll/resize
+    window.addEventListener('blur', handleWindowBlur);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('blur', handleWindowBlur);
+      releaseBackgroundScrollLock();
       clearSequenceTimers();
       if (pumpTimerRef.current) {
         clearTimeout(pumpTimerRef.current);
         pumpTimerRef.current = null;
       }
     };
-  }, [clearSequenceTimers]);
+  }, [clearSequenceTimers, releaseBackgroundScrollLock]);
 
   const resetSequence = useCallback(
     (msg = '') => {
@@ -360,6 +443,7 @@ export function AnimatedHeartUnlock({
         data-testid="numbered-heart-trigger"
         onClick={handleHeartClick}
         onKeyDown={handleKeyDown}
+        onBlur={releaseBackgroundScrollLock}
         aria-label={isUnlocked ? 'Administration Portal Active' : 'Portal Access Heart'}
         title={isUnlocked ? 'Administration Portal Active' : 'Portal Access Heart'}
         className="heart-wrap group relative w-14 min-w-[56px] min-h-[56px] py-1 flex flex-col items-center justify-center gap-1 rounded-xl cursor-pointer touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-white/90"

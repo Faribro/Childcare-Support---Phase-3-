@@ -394,4 +394,385 @@ test.describe('Heart Gate Enforcement & Heart Badge Layout Verification', () => 
       await context.close();
     }
   });
+
+  test('Mobile 360x640 (6s stability + scroll lock + Items 1,3,4): <=1px heart drift after 6s, lock on tap, 1-4-7 State unlock, 1-3-2 Admin, pan-y signature, bank deferred & clean Back nav', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 360, height: 640 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    await stubAnonymousAppApis(page);
+
+    const postedHeartCodes: string[] = [];
+    await page.route('**/api/auth/staff-access/gate**', async (route) => {
+      if (route.request().method() === 'GET') {
+        const expected = new URL(route.request().url()).searchParams.get('expectedState');
+        if (expected === 'Maharashtra') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              status: 'success',
+              mode: 'state_team',
+              data: { state: 'Maharashtra', stateGateCode: '147', lgdNumericCode: '027', isoCode: 'MH' },
+            }),
+          });
+          return;
+        }
+        await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ status: 'error' }) });
+        return;
+      }
+      const body = route.request().postDataJSON() as { code?: string; channel?: string };
+      const code = String(body.code || '');
+      postedHeartCodes.push(`${body.channel || 'modal'}:${code}`);
+      if (body.channel === 'heart' && code === '132') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'success',
+            mode: 'administration',
+            gateToken: 'e2e-admin-gate-token',
+            data: { redirectUrl: '/leadership/login?gate=1', gateToken: 'e2e-admin-gate-token' },
+          }),
+        });
+        return;
+      }
+      if (body.channel === 'heart' && code === '147') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'success',
+            mode: 'state_team',
+            state: 'Maharashtra',
+            stateGateCode: '147',
+            lgdNumericCode: '027',
+            isoCode: 'MH',
+            redirectUrl: '/staff/state/mh?gate=1',
+            stateGateToken: 'e2e-mh-state-gate-token',
+            data: {
+              state: 'Maharashtra',
+              stateGateCode: '147',
+              lgdNumericCode: '027',
+              isoCode: 'MH',
+              redirectUrl: '/staff/state/mh?gate=1',
+              stateGateToken: 'e2e-mh-state-gate-token',
+            },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'error', code: 'INVALID_ACCESS_CODE', error: 'Invalid access code.' }),
+      });
+    });
+
+    await page.route('**/api/auth/leader/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'success', data: { emailAuthEnabled: true, authMode: 'email_only' } }),
+      });
+    });
+
+    await page.route('**/api/auth/leader/gate', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          data: { leaders: [{ id: 'lead-1', name: 'Farid Sayyed', email: 'faridsayyed1010@gmail.com' }] },
+        }),
+      });
+    });
+
+    await page.goto('http://localhost:3000/app', { waitUntil: 'domcontentloaded' });
+    const heartTrigger = page.locator('[data-testid="numbered-heart-trigger"]:visible').first();
+    const heartBadge = page.locator('[data-testid="heart-sequence-badge"]:visible').first();
+
+    await expect(heartTrigger).toBeVisible({ timeout: 10000 });
+    await expect(heartBadge).toHaveText('0·-·-');
+
+    const initialBox = await heartTrigger.boundingBox();
+    expect(initialBox).not.toBeNull();
+
+    // BUG B: Wait 6.2s on Home (/app) -> CompactMasthead spacer must NOT collapse & heart drift <= 1px
+    await page.waitForTimeout(6200);
+    const after6sBox = await heartTrigger.boundingBox();
+    expect(after6sBox).not.toBeNull();
+    expect(Math.abs(after6sBox!.x - initialBox!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after6sBox!.y - initialBox!.y)).toBeLessThanOrEqual(1);
+
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'mobile_360x640_home_after_6s.png') });
+
+    // Start Heart cadence (1 -> lock scroll -> mid-entry scroll/resize/visualViewport must not reset)
+    await heartTrigger.click();
+    await expect(heartBadge).toHaveText('1·-·-');
+
+    const lockStyles = await page.evaluate(() => ({
+      htmlOverflow: document.documentElement.style.overflow,
+      bodyOverflow: document.body.style.overflow,
+    }));
+    expect(lockStyles.htmlOverflow).toBe('hidden');
+    expect(lockStyles.bodyOverflow).toBe('hidden');
+
+    await page.evaluate(() => {
+      window.scrollTo(0, 120);
+      window.dispatchEvent(new Event('scroll'));
+      window.dispatchEvent(new Event('resize'));
+      if (window.visualViewport) {
+        window.visualViewport.dispatchEvent(new Event('resize'));
+      }
+    });
+    await page.waitForTimeout(150);
+    await expect(heartBadge).toHaveText('1·-·-');
+    const midBox = await heartTrigger.boundingBox();
+    expect(midBox).not.toBeNull();
+    expect(Math.abs(midBox!.y - after6sBox!.y)).toBeLessThanOrEqual(1);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'mobile_360x640_heart_tapping_scroll_locked.png') });
+
+    // Complete 1 -> 4 -> 7 Maharashtra State gate unlock
+    await page.waitForTimeout(950);
+    for (let i = 0; i < 4; i++) {
+      await heartTrigger.click();
+    }
+    await page.waitForTimeout(950);
+    for (let i = 0; i < 7; i++) {
+      await heartTrigger.click();
+    }
+    await expect(page).toHaveURL(/\/staff\/state\/mh\?gate=1/, { timeout: 10000 });
+    expect(postedHeartCodes).toContain('heart:147');
+    await expect(page.getByText(/Maharashtra Gate Verified/i)).toBeVisible({ timeout: 10000 });
+
+    const unlockedStyles = await page.evaluate(() => ({
+      htmlOverflow: document.documentElement.style.overflow,
+      bodyOverflow: document.body.style.overflow,
+    }));
+    expect(unlockedStyles.htmlOverflow).toBe('');
+    expect(unlockedStyles.bodyOverflow).toBe('');
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'mobile_360x640_state_mh_unlocked.png') });
+
+    // Confirm Administration cadence 1 -> 3 -> 2 still routes to /leadership/login?gate=1
+    await page.goto('http://localhost:3000/app', { waitUntil: 'domcontentloaded' });
+    await expect(heartBadge).toHaveText('0·-·-', { timeout: 10000 });
+    await heartTrigger.click();
+    await page.waitForTimeout(950);
+    for (let i = 0; i < 3; i++) {
+      await heartTrigger.click();
+    }
+    await page.waitForTimeout(950);
+    for (let i = 0; i < 2; i++) {
+      await heartTrigger.click();
+    }
+    await expect(page).toHaveURL(/\/leadership\/login\?gate=1/, { timeout: 10000 });
+    expect(postedHeartCodes).toContain('heart:132');
+
+    // Items 1, 3, 4 on 360x640 mobile form + clean back navigation
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        'field_user_profile',
+        JSON.stringify({
+          id: 'mobile-e2e-worker',
+          name: 'Mobile Worker',
+          email: 'worker@example.org',
+          assignedState: 'Maharashtra',
+        })
+      );
+    });
+    await page.goto('http://localhost:3000/app', { waitUntil: 'domcontentloaded' });
+    await page.goto('http://localhost:3000/assessment/new', { waitUntil: 'domcontentloaded' });
+
+    // Blank /assessment/new must pop back to /app in 1 hardware Back (zero duplicate history trap)
+    await page.waitForTimeout(300);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/app/, { timeout: 10000 });
+
+    // Navigate forward to /assessment/new and capture scroll-safe signature + deferred bank Section 3
+    await page.goto('http://localhost:3000/assessment/new', { waitUntil: 'domcontentloaded' });
+    const allCatsLabel = page.locator('label[for="cat-all"]');
+    await expect(allCatsLabel).toBeVisible({ timeout: 10000 });
+    await allCatsLabel.click();
+    await page.getByRole('button', { name: /^Continue$/i }).click();
+
+    const yesConsent = page.locator('input[name="agreeToParticipate"]').first();
+    await expect(yesConsent).toBeVisible({ timeout: 10000 });
+    await yesConsent.click({ force: true });
+    const sigCanvas = page.locator('main canvas').first();
+    await expect(sigCanvas).toBeVisible();
+    expect(await sigCanvas.evaluate((el) => window.getComputedStyle(el).touchAction)).toBe('pan-y');
+    await sigCanvas.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'mobile_360x640_signature_scroll_safe.png') });
+
+    const deferredBanner = page.getByTestId('bank-deferred-notice');
+    await expect(deferredBanner).toBeVisible();
+    await expect(deferredBanner).toContainText('Bank details will be collected after approval.');
+    await expect(page.locator('#banking-passbookPhotoUrl')).toHaveCount(0);
+    await expect(page.locator('#dropzone-wrap-banking-aadhaarCardPhotoUrl')).toBeVisible();
+    await expect(page.locator('#dropzone-wrap-banking-childPhotoUrl')).toBeVisible();
+    await deferredBanner.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'mobile_360x640_section3_bank_deferred.png') });
+
+    await context.close();
+  });
+
+  test('Signed-in Admin arrival via approval returnUrl auto-replaces without flashing Gate/OTP or burning OTP quota', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+
+    let requestCodeCalls = 0;
+    let sessionMode: 'loading-then-leader' | 'unauthenticated' = 'loading-then-leader';
+
+    await page.route('**/api/auth/leader/status**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          data: { emailAuthEnabled: true, authMode: 'hybrid' },
+        }),
+      });
+    });
+
+    await page.route('**/api/auth/leader/gate**', async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'error', code: 'AUTH_REQUIRED' }),
+      });
+    });
+
+    await page.route('**/api/auth/leader/request-code**', async (route) => {
+      requestCodeCalls += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'success' }),
+      });
+    });
+
+    await page.route('**/api/auth/session**', async (route) => {
+      await page.waitForTimeout(180);
+      if (sessionMode === 'unauthenticated') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 'success', data: { isVerified: false, role: 'FIELD_USER' } }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          data: {
+            isVerified: true,
+            userId: 'lead-farid',
+            name: 'Farid Sayyed',
+            role: 'LEADERSHIP',
+            allowedStates: ['*'],
+            allowedDistricts: ['*'],
+          },
+        }),
+      });
+    });
+
+    await page.route('**/api/admin/registrations**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          data: {
+            registrations: [
+              {
+                id: 'reg-e2e-99',
+                firstName: 'Asha',
+                lastName: 'Nair',
+                workEmail: 'asha.nair@partner.org',
+                requestedState: 'Maharashtra',
+                organization: 'Partner Org',
+                status: 'PENDING_APPROVAL',
+                emailVerified: true,
+                createdAt: 1700000000000,
+                updatedAt: 1700000000000,
+              },
+            ],
+          },
+        }),
+      });
+    });
+
+    await page.route('**/api/admin/state-team-invitations**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'success', invitations: [] }),
+      });
+    });
+
+    await page.route('**/api/submissions**', async (route) => {
+      if (sessionMode === 'unauthenticated') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 'error', code: 'UNAUTHORIZED' }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'success', data: { records: [], total: 0 } }),
+      });
+    });
+
+    // Establish prior history entry on /app so router.replace can be verified via Back button
+    await page.goto('http://localhost:3000/app', { waitUntil: 'domcontentloaded' });
+    await page.goto(
+      'http://localhost:3000/leadership/login?returnUrl=%2Fsupervisor%2Fregistrations%3Fid%3Dreg-e2e-99',
+      { waitUntil: 'domcontentloaded' }
+    );
+
+    // Must never render Administration Gate Required or ask for OTP while active session resolves & redirects
+    await expect(page.getByText('Administration Gate Required')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/supervisor\/registrations\?id=reg-e2e-99/, { timeout: 10000 });
+    await expect(page.getByText('asha.nair@partner.org')).toBeVisible({ timeout: 10000 });
+    expect(requestCodeCalls).toBe(0);
+
+    // Hardware Back must go to /app rather than looping back to /leadership/login
+    await page.goBack();
+    await expect(page).toHaveURL(/\/app/, { timeout: 10000 });
+
+    // Unauthenticated arrival on /supervisor/registrations?id=reg-e2e-99 shows loading state first (no flash)
+    sessionMode = 'unauthenticated';
+    await page.goto('http://localhost:3000/supervisor/registrations?id=reg-e2e-99', {
+      waitUntil: 'domcontentloaded',
+    });
+    await expect(page.getByRole('heading', { name: /Loading Administrator Review/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Open Staff Access/i })).toBeVisible({ timeout: 10000 });
+
+    // Open Staff Access defaults to Administration tab and preserves tab-switching + returnUrl
+    await page.getByRole('button', { name: /Open Staff Access/i }).click();
+    await expect(page.getByRole('tab', { name: /Administration/i })).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('tab', { name: /State Team/i }).click();
+    await expect(page.getByRole('tab', { name: /State Team/i })).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: /Close dialog/i }).click();
+
+    await expect(page.getByRole('link', { name: /Sign in with email OTP/i })).toHaveAttribute(
+      'href',
+      '/leadership/login?returnUrl=%2Fsupervisor%2Fregistrations%3Fid%3Dreg-e2e-99'
+    );
+    expect(requestCodeCalls).toBe(0);
+
+    await context.close();
+  });
 });

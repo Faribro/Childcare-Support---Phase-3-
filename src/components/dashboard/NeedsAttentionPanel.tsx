@@ -507,9 +507,7 @@ export function NeedsAttentionPanel({
                 <span className="mt-0.5 text-[11px] font-extrabold text-[#072920]">
                   {approvedBankPendingCount === 0
                     ? 'No pending items'
-                    : approvedBankPendingCount === 1
-                      ? '1 bank pending'
-                      : `${approvedBankPendingCount} banks pending`}
+                    : `${approvedBankPendingCount} Approved - Bank pending`}
                 </span>
               </div>
 

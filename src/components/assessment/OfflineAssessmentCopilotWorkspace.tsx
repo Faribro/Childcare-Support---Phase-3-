@@ -337,7 +337,7 @@ export function OfflineAssessmentCopilotWorkspace() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-lg font-extrabold text-slate-900">
-                Offline Assessment & Intake Copilot
+                Offline Assessment Copilot
               </h1>
               <span
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
@@ -427,7 +427,7 @@ export function OfflineAssessmentCopilotWorkspace() {
                   type="text"
                   value={record.interviewerName}
                   onChange={(e) => updateField('interviewerName', e.target.value)}
-                  placeholder="ORW / Caseworker name"
+                  placeholder="ORW / Field worker name"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200"
                 />
               </label>
@@ -808,7 +808,7 @@ export function OfflineAssessmentCopilotWorkspace() {
                 <Sparkles className="h-4 w-4" />
               </div>
               <div>
-                <h2 className="text-sm font-extrabold text-slate-900">Local Field Intake Copilot</h2>
+                <h2 className="text-sm font-extrabold text-slate-900">Local Field Survey Copilot</h2>
                 <p className="text-[10px] font-bold text-slate-500">
                   {engineUsed === 'air_gapped_adk'
                     ? 'Connected: Local Loopback ADK (:8000)'

@@ -21,15 +21,19 @@ import {
 import { setEvaluationUnlocked, EvaluationUser, useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 import { supervisorReadModel } from '@/lib/read-model/supervisorReadModel';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
+import { triggerServerConfirmedCelebration } from '@/lib/audio/confirmationCue';
 
 export interface LeadershipOtpFlowProps {
   isModal?: boolean;
   onSuccess?: () => void;
+  onAutoRedirect?: () => void;
   onCancel?: () => void;
   initialEmail?: string;
   initialProfiles?: ApprovedLeaderProfile[];
   gateUnlocked?: boolean;
   requireAccessGate?: boolean;
+  autoRedirectOnExistingSession?: boolean;
 }
 
 export interface CandidateAuthUser {
@@ -106,11 +110,13 @@ function clearAdminGateToken(): void {
 export function LeadershipOtpFlow({
   isModal = true,
   onSuccess,
+  onAutoRedirect,
   onCancel,
   initialEmail = '',
   initialProfiles,
   gateUnlocked = false,
   requireAccessGate = false,
+  autoRedirectOnExistingSession = false,
 }: LeadershipOtpFlowProps) {
   const { login } = useEvaluationAccess();
 
@@ -126,6 +132,7 @@ export function LeadershipOtpFlow({
 
   // Synchronous submission lock to prevent double-clicks
   const isSubmittingRef = useRef(false);
+  const autoRedirectTriggeredRef = useRef(false);
 
   // Stepper state: 'input' -> 'verify'
   const [step, setStep] = useState<'input' | 'verify'>('input');
@@ -350,6 +357,8 @@ export function LeadershipOtpFlow({
     setIsCheckingSession(true);
     try {
       const res = await fetch('/api/auth/session', {
+        cache: 'no-store',
+        credentials: 'same-origin',
         headers: { 'Cache-Control': 'no-cache' },
       });
       if (res.ok) {
@@ -381,6 +390,24 @@ export function LeadershipOtpFlow({
   useEffect(() => {
     checkExistingSession();
   }, [checkExistingSession]);
+
+  // Auto-redirect only when caller opted in AND existingSession holds an Admin/Leadership role
+  useEffect(() => {
+    if (!autoRedirectOnExistingSession || isCheckingSession || !existingSession) {
+      return;
+    }
+    const isAdminOrLeadership =
+      existingSession.role === 'LEADERSHIP' || existingSession.role === 'ADMIN';
+    if (!isAdminOrLeadership || autoRedirectTriggeredRef.current) {
+      return;
+    }
+    autoRedirectTriggeredRef.current = true;
+    if (onAutoRedirect) {
+      onAutoRedirect();
+    } else {
+      onSuccess?.();
+    }
+  }, [autoRedirectOnExistingSession, isCheckingSession, existingSession, onAutoRedirect, onSuccess]);
 
   // 2. Focus management on step change
   useEffect(() => {
@@ -768,6 +795,7 @@ export function LeadershipOtpFlow({
   // 8. Handle code verification (Step 2)
   const handleVerifyCode = async (e: React.FormEvent) => {
     e.preventDefault();
+    cosmicSound.primeFromGesture();
 
     // Clean and normalize 6-digit numeric code
     const cleanCode = code.trim().replace(/[^0-9]/g, '');
@@ -877,6 +905,12 @@ export function LeadershipOtpFlow({
 
       // Phase 2: Synchronize and confirm session via /api/auth/session
       await synchronizeSession(candidate);
+      triggerServerConfirmedCelebration({
+        kind: 'otp',
+        serverConfirmed: true,
+        subtitleEn: 'Administration OTP verified.',
+        subtitleHi: 'प्रशासन ओटीपी सत्यापित।',
+      });
     } catch {
       if (activeRequestEmailRef.current === trackingIdentifier) {
         setErrorMessage('Network error while verifying code. Please check your connection.');
@@ -938,12 +972,66 @@ export function LeadershipOtpFlow({
     setCooldownSeconds(0);
   };
 
-  // Loading skeleton while checking status
-  if (statusLoading) {
+  // Wait for both runtime status and existing session check before rendering Gate PIN or OTP form
+  if (statusLoading || isCheckingSession) {
     return (
       <div className="py-8 flex flex-col items-center justify-center space-y-3 text-slate-500">
         <RefreshCw className="w-6 h-6 animate-spin text-teal-600" />
         <p className="text-xs font-medium">Checking authentication services…</p>
+      </div>
+    );
+  }
+
+  // Active Server-Verified Session: Reuse existing valid session without requesting an OTP
+  if (existingSession) {
+    const canAutoRedirectRole =
+      existingSession.role === 'LEADERSHIP' || existingSession.role === 'ADMIN';
+    return (
+      <div className="p-5 bg-teal-50/80 border border-teal-200 rounded-2xl space-y-4 animate-in fade-in motion-reduce:animate-none">
+        <div className="flex items-start gap-3">
+          <div className="p-2 bg-teal-100 rounded-xl text-teal-800 shrink-0">
+            <CheckCircle className="w-5 h-5 text-teal-700" />
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-bold text-teal-950">Active Session Verified</h3>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono font-bold">
+                Server Reused
+              </span>
+            </div>
+            <p className="text-xs text-teal-900">
+              Welcome back, <span className="font-semibold">{existingSession.name}</span>. Your administration session is currently active and verified.
+            </p>
+            <p className="text-[11px] text-teal-700 font-mono">
+              Role: {existingSession.role} • Scope: {existingSession.allowedStates.includes('*') ? 'National (All States)' : existingSession.allowedStates.join(', ')}
+            </p>
+          </div>
+        </div>
+
+        <div className="pt-2 space-y-2">
+          <CosmicSpaceButton
+            variant="nebula"
+            onClick={() => (onAutoRedirect && autoRedirectOnExistingSession && canAutoRedirectRole ? onAutoRedirect() : onSuccess?.())}
+            rightIcon={<ArrowRight className="w-4 h-4 text-white" />}
+          >
+            {autoRedirectOnExistingSession && canAutoRedirectRole
+              ? 'Returning to Review Page…'
+              : 'Continue to Surveillance Dashboard'}
+          </CosmicSpaceButton>
+          <button
+            type="button"
+            onClick={async () => {
+              await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+              clearAdminGateToken();
+              setExistingSession(null);
+              setEvaluationUnlocked(false, null);
+              supervisorReadModel.purgeSession();
+            }}
+            className="w-full py-2 px-3 text-xs text-slate-600 hover:text-slate-900 font-medium transition-colors cursor-pointer text-center"
+          >
+            Sign out or use a different account
+          </button>
+        </div>
       </div>
     );
   }
@@ -982,56 +1070,6 @@ export function LeadershipOtpFlow({
         <p className="text-[11px] leading-relaxed text-amber-800">
           Administration email authentication is currently disabled on this environment.
         </p>
-      </div>
-    );
-  }
-
-  // Active Server-Verified Session: Reuse existing valid session without requesting an OTP
-  if (existingSession) {
-    return (
-      <div className="p-5 bg-teal-50/80 border border-teal-200 rounded-2xl space-y-4 animate-in fade-in motion-reduce:animate-none">
-        <div className="flex items-start gap-3">
-          <div className="p-2 bg-teal-100 rounded-xl text-teal-800 shrink-0">
-            <CheckCircle className="w-5 h-5 text-teal-700" />
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold text-teal-950">Active Session Verified</h3>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono font-bold">
-                Server Reused
-              </span>
-            </div>
-            <p className="text-xs text-teal-900">
-              Welcome back, <span className="font-semibold">{existingSession.name}</span>. Your administration session is currently active and verified.
-            </p>
-            <p className="text-[11px] text-teal-700 font-mono">
-              Role: {existingSession.role} • Scope: {existingSession.allowedStates.includes('*') ? 'National (All States)' : existingSession.allowedStates.join(', ')}
-            </p>
-          </div>
-        </div>
-
-        <div className="pt-2 space-y-2">
-          <CosmicSpaceButton
-            variant="nebula"
-            onClick={() => onSuccess?.()}
-            rightIcon={<ArrowRight className="w-4 h-4 text-white" />}
-          >
-            Continue to Surveillance Dashboard
-          </CosmicSpaceButton>
-          <button
-            type="button"
-            onClick={async () => {
-              await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-              clearAdminGateToken();
-              setExistingSession(null);
-              setEvaluationUnlocked(false, null);
-              supervisorReadModel.purgeSession();
-            }}
-            className="w-full py-2 px-3 text-xs text-slate-600 hover:text-slate-900 font-medium transition-colors cursor-pointer text-center"
-          >
-            Sign out or use a different account
-          </button>
-        </div>
       </div>
     );
   }

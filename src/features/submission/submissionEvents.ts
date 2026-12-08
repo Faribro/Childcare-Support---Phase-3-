@@ -42,6 +42,10 @@ export interface SubmissionEventPayload {
   message?: string;
   /** Retry count at time of event */
   retryCount?: number;
+  /** Canonical operation classification (CREATE | UPDATE) when server confirms */
+  operation?: 'CREATE' | 'UPDATE';
+  /** Human-readable beneficiary/reference code (e.g. ART/Unique ID) */
+  displayRef?: string;
 }
 
 type SubmissionEventListener = (payload: SubmissionEventPayload) => void;

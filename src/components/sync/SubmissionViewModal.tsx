@@ -18,6 +18,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import { formatCurrentClassDisplay } from '@/lib/constants/educationClasses';
+import { extractEducationStatusString, resolveConsolidatedDocuments } from '@/lib/read-model/beneficiaryReadiness';
 import {
   DocumentPreviewThumbnail,
   DocumentViewerModal,
@@ -36,21 +37,36 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
 
   if (!item) return null;
 
+  const data = item.rawRecord || item.payload || item.raw_payload || item;
+  const consolidated = resolveConsolidatedDocuments(data);
+
   const resolveSafePreviewUrl = (rawVal: any, docType: string): string => {
-    if (!rawVal || typeof rawVal !== 'string') return '';
-    const trimmed = rawVal.trim();
-    if (!trimmed) return '';
+    const strVal =
+      rawVal && typeof rawVal === 'object'
+        ? rawVal.url || rawVal.uri || rawVal.signedUrl || rawVal.gcsUri || rawVal.gsUri || ''
+        : typeof rawVal === 'string'
+        ? rawVal
+        : '';
+    const trimmed = String(strVal || '').trim();
+    const slotKey = docType as keyof typeof consolidated.docs;
+    const isPresentOnRecord = Boolean(consolidated.docs[slotKey]?.present);
+    const targetId = item.remoteSubmissionId || item.remote_submission_id || item.id || item.uniqueId || '';
+    if (!trimmed) {
+      return isPresentOnRecord && targetId
+        ? `/api/submissions/${encodeURIComponent(targetId)}/asset?docType=${encodeURIComponent(docType)}`
+        : '';
+    }
     if (/^(gcs|gs):\/\//i.test(trimmed)) {
-      const targetId = item.remoteSubmissionId || item.remote_submission_id || item.id || item.uniqueId || '';
       return targetId ? `/api/submissions/${encodeURIComponent(targetId)}/asset?docType=${encodeURIComponent(docType)}` : '';
     }
     if (trimmed.startsWith('/api/submissions/') || isValidImageUrl(trimmed)) {
       return trimmed;
     }
-    return '';
+    return isPresentOnRecord && targetId
+      ? `/api/submissions/${encodeURIComponent(targetId)}/asset?docType=${encodeURIComponent(docType)}`
+      : '';
   };
 
-  const data = item.rawRecord || item.payload || item.raw_payload || item;
   const d = data.demographics || {};
   const c = data.consent || data.caregiverConsent || {};
   const b = data.bankingAndKyc || data.bankDetails || {};
@@ -130,7 +146,9 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
   const mealsPerDay = n.mealsPerDay || data['48\nMeals per Day'] || 3;
 
   // Section 7: Education Status
-  const educationStatus = e.educationStatus || data['49\nEducation Status'] || (data.school_enrolled ? 'Currently going to school' : 'Out of school');
+  const educationStatus =
+    extractEducationStatusString(data) ||
+    (data.school_enrolled === false ? 'Out of school' : data.school_enrolled === true ? 'Currently going to school' : 'Currently going to school');
   const schoolName = e.schoolName || data['51\nSchool Name'] || '—';
   const sessionStartDate = e.schoolSessionStartDate || data['52\nSchool Session Start Date'] || '—';
   const schoolType = e.schoolType || data['53\nSchool Type'] || 'Government school';
@@ -151,8 +169,22 @@ export function SubmissionViewModal({ item, onClose, onEdit }: SubmissionViewMod
   ];
   const totalAnnualCost = Number(exp.totalAnnualCost || data['63\nTotal Annual Education Cost'] || expensesList.reduce((s, x) => s + x.cost, 0));
   const totalRequiredSupport = Number(req.totalRequiredSupport || data.recommended_grant_amount || expensesList.reduce((s, x) => s + x.req, 0));
-  const feeReceiptPhoto = exp.feeReceiptPhotoUrl || data.feeReceiptPhotoUrl || data.fee_receipt_photo_url || data['64\nSchool Fee Receipt Link'] || '';
-  const marksheetPhoto = exp.marksheetPhotoUrl || data.marksheetPhotoUrl || data.marksheet_photo_url || data['65\nMarksheet Photo Link'] || '';
+  const feeReceiptPhoto =
+    consolidated.docs.feeReceiptPhoto.rawValue ||
+    exp.feeReceiptPhotoUrl ||
+    data.feeReceiptPhotoUrl ||
+    data.fee_receipt_photo_url ||
+    data['64\nSchool Fee Receipt Link'] ||
+    '';
+  const marksheetPhoto =
+    consolidated.docs.marksheetPhoto.rawValue ||
+    exp.marksheetPhotoUrl ||
+    exp.previousYearMarksheetPhotoUrl ||
+    data.marksheetPhotoUrl ||
+    data.marksheet_photo_url ||
+    data.previousYearMarksheetPhotoUrl ||
+    data['65\nMarksheet Photo Link'] ||
+    '';
   const remarks = exp.remarks || data['66\nRemarks (If Any)'] || data.clinical_notes || 'None';
 
   // Section 9: Final Review & Submitter Attestation

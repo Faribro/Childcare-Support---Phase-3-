@@ -22,6 +22,8 @@ import { INDIAN_STATES_AND_UTS } from '@/lib/clinical/nutritionCalculations';
 import { setEvaluationUnlocked, EvaluationUser } from '@/lib/auth/evaluationAccess';
 import { platformRegistry } from '@/lib/platform/platformRegistry';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
+import { triggerServerConfirmedCelebration } from '@/lib/audio/confirmationCue';
 
 const STATE_GATE_STORAGE_KEY = 'csc_state_gate_token';
 const SPAM_CHECK_NOTICE =
@@ -370,6 +372,7 @@ export function StateTeamAuthFlow({
   // Step 2: Verify OTP
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    cosmicSound.primeFromGesture();
     if (!otp.trim()) {
       setErrorMessage('Please enter the 6-digit verification code.');
       return;
@@ -416,6 +419,12 @@ export function StateTeamAuthFlow({
         setEvaluationUnlocked(true, authedUser);
         clearStoredStateGateToken();
         setSuccessMessage('Email verified successfully! Redirecting to state dashboard…');
+        triggerServerConfirmedCelebration({
+          kind: 'otp',
+          serverConfirmed: true,
+          subtitleEn: 'State reviewer OTP verified.',
+          subtitleHi: 'राज्य समीक्षक ओटीपी सत्यापित।',
+        });
         setTimeout(() => {
           onSuccess?.();
           router.push('/supervisor');

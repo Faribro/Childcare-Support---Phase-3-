@@ -44,6 +44,7 @@ import {
 } from '@/lib/portal/portalWarmCache';
 import { BankDetailsEntryModal } from '@/components/sync/BankDetailsEntryModal';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import { navigateBackToWorkspace } from '@/lib/navigation/workspaceHistory';
 
 export interface UnifiedAssessmentItem {
   id: string;
@@ -205,22 +206,22 @@ function SubmissionStatusBanner({
 }) {
   const effectiveStatus = status || (isOnline ? 'syncing' : 'offline');
 
-  if (effectiveStatus === 'local_saved' || effectiveStatus === 'waiting_to_sync') {
+  if (effectiveStatus === 'local_saved' || effectiveStatus === 'waiting_to_sync' || effectiveStatus === 'saved_queued') {
     return (
       <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 sm:p-5 flex items-start justify-between gap-3 shadow-xs">
         <div className="flex items-start gap-3">
           <div className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 shrink-0 mt-0.5">
-            <Clock className="w-5 h-5 animate-pulse" />
+            <Clock className="w-5 h-5" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h4 className="text-sm font-bold text-amber-950">Saved on this device</h4>
+              <h4 className="text-sm font-bold text-amber-950">Saved on this device. It will upload when you are online.</h4>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
                 Waiting to sync
               </span>
             </div>
             <p className="text-xs text-amber-800 mt-1">
-              Reference: <strong className="font-mono font-bold text-amber-950">{submittedRef || 'Local'}</strong>. Your changes are safely preserved in local storage and queued to synchronize with the central server.
+              Reference: <strong className="font-mono font-bold text-amber-950">{submittedRef || 'Local'}</strong>. इस डिवाइस पर सहेजा गया। ऑनलाइन होने पर यह अपलोड हो जाएगा।
             </p>
           </div>
         </div>
@@ -228,6 +229,37 @@ function SubmissionStatusBanner({
           type="button"
           onClick={onDismiss}
           className="text-amber-700 hover:text-amber-900 p-1 rounded-lg touch-target min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer"
+          aria-label="Dismiss banner"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    );
+  }
+
+  if (effectiveStatus === 'revision_saved') {
+    return (
+      <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 sm:p-5 flex items-start justify-between gap-3 shadow-xs">
+        <div className="flex items-start gap-3">
+          <div className="w-8 h-8 rounded-xl bg-emerald-100 border border-emerald-300 flex items-center justify-center text-emerald-700 shrink-0 mt-0.5">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h4 className="text-sm font-bold text-emerald-950">Revision submitted</h4>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                Server Confirmed
+              </span>
+            </div>
+            <p className="text-xs text-emerald-800 mt-1">
+              Reference: <strong className="font-mono font-bold text-emerald-950">{submittedRef || 'Recorded'}</strong>. संशोधन जमा हो गया।
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="text-emerald-700 hover:text-emerald-900 p-1 rounded-lg touch-target min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer"
           aria-label="Dismiss banner"
         >
           <X className="w-4 h-4" />
@@ -419,13 +451,13 @@ function SubmissionStatusBanner({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h4 className="text-sm font-bold text-slate-900">Saved safely to device (Offline)</h4>
+              <h4 className="text-sm font-bold text-slate-900">Saved on this device. It will upload when you are online.</h4>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 border border-slate-300">
-                Local
+                Offline
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-1">
-              Reference: <strong className="font-mono font-bold text-slate-900">{submittedRef || 'Local'}</strong>. You are currently offline. This record is protected in local storage and will automatically send once your connection is restored.
+              Reference: <strong className="font-mono font-bold text-slate-900">{submittedRef || 'Local'}</strong>. इस डिवाइस पर सहेजा गया। ऑनलाइन होने पर यह अपलोड हो जाएगा।
             </p>
           </div>
         </div>
@@ -552,7 +584,7 @@ function SyncCentreContent() {
   const [viewingItem, setViewingItem] = useState<UnifiedAssessmentItem | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const { user, isUnlocked } = useEvaluationAccess();
+  const { user, isUnlocked, isLoaded: isEvalLoaded } = useEvaluationAccess();
   const isEvalUser = Boolean(isUnlocked && user && user.role !== 'FIELD_USER');
 
   const {
@@ -748,28 +780,35 @@ function SyncCentreContent() {
     router.push(`/assessment/draft/${id}`);
   };
 
+  // Wait for server auth hydration before deciding whether to redirect unauthenticated online users
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isEvalLoaded) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    let isAuthed = false;
+    try {
+      const rawProfile = localStorage.getItem('field_user_profile');
+      if (rawProfile) {
+        const parsed = JSON.parse(rawProfile);
+        if (
+          parsed &&
+          (parsed.id ||
+            parsed.googleEmail ||
+            parsed.email ||
+            (parsed.name && parsed.name !== 'Field Worker' && parsed.assignedState))
+        ) {
+          isAuthed = true;
+        }
+      }
+    } catch (_) {}
+    if (!isAuthed && !user?.isVerified) {
+      router.replace('/app?onboarding=open&mode=signin');
+    }
+  }, [isEvalLoaded, user?.isVerified, router]);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      let isAuthed = false;
-      try {
-        const rawProfile = localStorage.getItem('field_user_profile');
-        if (rawProfile) {
-          const parsed = JSON.parse(rawProfile);
-          if (
-            parsed &&
-            (parsed.id ||
-              parsed.googleEmail ||
-              parsed.email ||
-              (parsed.name && parsed.name !== 'Field Worker' && parsed.assignedState))
-          ) {
-            isAuthed = true;
-          }
-        }
-      } catch (_) {}
-      if (!isAuthed && !user?.isVerified) {
-        router.replace('/app?onboarding=open&mode=signin');
-        return;
-      }
+      const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      setIsOnline(online);
     }
 
     // Load warmed local snapshot AND field server submissions concurrently (consuming cache/in-flight if fresh)
@@ -1640,6 +1679,11 @@ function SyncCentreContent() {
             <div className="flex items-center gap-3">
               <Link
                 href="/app"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigateBackToWorkspace(router, '/app');
+                }}
                 className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/25 text-xs font-semibold backdrop-blur-md transition-all active:scale-[0.97]"
                 aria-label="Return to Dashboard"
               >
@@ -1867,8 +1911,8 @@ function SyncCentreContent() {
                     : 'bg-white hover:bg-sky-50 text-slate-700 hover:text-slate-900 border border-slate-200/90 sm:border-transparent'
                 }`}
               >
-                <span className="whitespace-nowrap hidden sm:inline">Approved — Bank Details Pending</span>
-                <span className="whitespace-nowrap sm:hidden">Approved — Bank</span>
+                <span className="whitespace-nowrap hidden sm:inline">Approved - Bank pending</span>
+                <span className="whitespace-nowrap sm:hidden">Approved - Bank</span>
                 <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold tabular-nums shrink-0 ${
                   activeTab === 'bank_pending'
                     ? 'bg-white/25 text-white border border-white/30'

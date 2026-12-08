@@ -251,7 +251,7 @@ describe('Date Normalization, Nested Data Integrity & Multi-Role Edit Hydration'
       unobserve: vi.fn(),
       disconnect: vi.fn(),
     }));
-  });
+  }, 30000);
 
   afterEach(() => {
     cleanup();

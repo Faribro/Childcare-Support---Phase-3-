@@ -9,7 +9,15 @@
  * 5. DocumentReviewState: uploaded | verified | missing | not_applicable
  */
 
-import { isAttachmentPresent, isChildEnrolledInSchool } from '@/lib/read-model/beneficiaryReadiness';
+import {
+  isAttachmentPresent,
+  isChildEnrolledInSchool,
+  resolveConsolidatedDocuments,
+  extractEducationStatusString,
+  hasAttachmentEntryForDoc,
+} from '@/lib/read-model/beneficiaryReadiness';
+
+export { resolveConsolidatedDocuments, extractEducationStatusString, hasAttachmentEntryForDoc };
 
 export type SubmissionLifecycle =
   | 'draft'
@@ -363,235 +371,41 @@ export function deriveSubmissionStages(rawRecord: any): SubmissionStages {
   if (!bankFields.ifscCode) missingBankFields.push('ifscCode');
   if (!bankFields.passbookProof) missingBankFields.push('passbookProof');
 
-  // 5. Intake Documents
-  // Passbook front page is bank-stage, so it does NOT block intake completeness!
-  const aadhaarVal =
-    record.aadhaarCardPhotoUrl ||
-    record.aadhaar_card_photo_url ||
-    record.bankingAndKyc?.aadhaarCardPhotoUrl ||
-    record['26\nAadhaar Card Link'] ||
-    record['Aadhaar Card Link'] ||
-    record.raw_payload?.bankingAndKyc?.aadhaarCardPhotoUrl;
-  const isAadhaarPresent = isAttachmentPresent(aadhaarVal, record.hasAadhaar);
-  const isAadhaarVerified = Boolean(
-    record.isAadhaarVerified ||
-    record.aadhaarVerified ||
-    record.documentVerification?.aadhaarVerified ||
-    record.documentStatus?.verifiedDocs?.includes('Aadhaar')
-  );
+  // 5. Survey & KYC Documents (resolved via single consolidated engine shared with Readiness/Linelist/View)
+  // Passbook front page is bank-stage, so it does NOT block survey completeness!
+  const consolidated = resolveConsolidatedDocuments(record);
+  const { isEducationApplicable, isEnrolled, isSchoolDocsApplicable, docs } = consolidated;
 
-  const photoVal =
-    record.childPhotoUrl ||
-    record.child_photo_url ||
-    record.bankingAndKyc?.childPhotoUrl ||
-    record['27\nPassport Size Photo Link'] ||
-    record['Passport Size Photo Link'] ||
-    record.raw_payload?.bankingAndKyc?.childPhotoUrl;
-  const isPhotoPresent = isAttachmentPresent(photoVal, record.hasChildPhoto);
-  const isPhotoVerified = Boolean(
-    record.isPhotoVerified ||
-    record.photoVerified ||
-    record.documentVerification?.photoVerified ||
-    record.documentStatus?.verifiedDocs?.includes('Photo')
-  );
+  const isAadhaarPresent = docs.aadhaarCardPhoto.present;
+  const isAadhaarVerified = docs.aadhaarCardPhoto.verified;
+  const hasAadhaarExemption = docs.aadhaarCardPhoto.hasExemption;
+  const isAadhaarExceptionApproved = docs.aadhaarCardPhoto.verified;
+  const isAadhaarExceptionRejected = docs.aadhaarCardPhoto.rejected;
 
-  const sigVal =
-    record.signatureDataUrl ||
-    record.signature_data_url ||
-    record.signatureUrl ||
-    record.signature_url ||
-    record.consentSignatureUrl ||
-    record.caregiverConsent?.signatureDataUrl ||
-    record.caregiverConsent?.signatureUrl ||
-    record.consent?.signatureDataUrl ||
-    record['6\nSignature /\nThumb Impression'] ||
-    record['72\nSignature Link'] ||
-    record['Signature Link'] ||
-    record.raw_payload?.consent?.caregiverSignature;
-  const isSigPresent = isAttachmentPresent(sigVal, record.hasSignature);
-  const isSigVerified = Boolean(
-    record.isSignatureVerified ||
-    record.signatureVerified ||
-    record.documentVerification?.signatureVerified ||
-    record.documentStatus?.verifiedDocs?.includes('Signature')
-  );
+  const isPhotoPresent = docs.childPhoto.present;
+  const isPhotoVerified = docs.childPhoto.verified;
+  const hasPhotoExemption = docs.childPhoto.hasExemption;
+  const isPhotoExceptionApproved = docs.childPhoto.verified;
+  const isPhotoExceptionRejected = docs.childPhoto.rejected;
 
-  // Category applicability check:
-  // Nutrition-only assessments do NOT require Education documents.
-  const incomingCategories = record.supportCategories ?? record.categories;
-  const isCategoryAware = Array.isArray(incomingCategories) && incomingCategories.length > 0;
-  const isEducationApplicable = !isCategoryAware || incomingCategories.includes('education');
+  const isSigPresent = docs.caregiverSignature.present;
+  const isSigVerified = docs.caregiverSignature.verified;
 
-  const schoolType = String(
-    record.schoolType ||
-    record.school_type ||
-    record.educationStatus?.schoolType ||
-    record['53\nSchool Type'] ||
-    'Government school'
-  );
-  const isEnrolled = isEducationApplicable && isChildEnrolledInSchool(record, schoolType);
+  const isFeeReceiptPresent = docs.feeReceiptPhoto.present;
+  const isFeeReceiptVerified = docs.feeReceiptPhoto.verified;
+  const hasFeeReceiptExemption = docs.feeReceiptPhoto.hasExemption;
+  const isFeeReceiptExceptionApproved = docs.feeReceiptPhoto.verified;
+  const isFeeReceiptExceptionRejected = docs.feeReceiptPhoto.rejected;
 
-  // Check document availability exemptions (Document marked "Not available" with valid reason)
-  const isAadhaarUnavailable = Boolean(
-    record.aadhaarNotAvailable ||
-    record.aadhaarCardNotAvailable ||
-    record.bankingAndKyc?.aadhaarNotAvailable ||
-    record.bankingAndKyc?.aadhaarCardNotAvailable ||
-    record.documentExemptions?.aadhaar ||
-    record.documentExemptions?.aadhaarCard
-  );
-  const aadhaarReason = String(
-    record.aadhaarNotAvailableReason ||
-    record.aadhaarCardNotAvailableReason ||
-    record.bankingAndKyc?.aadhaarNotAvailableReason ||
-    record.bankingAndKyc?.aadhaarCardNotAvailableReason ||
-    record.documentExemptionReasons?.aadhaar ||
-    record.documentExemptionReasons?.aadhaarCard ||
-    ''
-  ).trim();
-  const hasAadhaarExemption = isAadhaarUnavailable && aadhaarReason.length >= 2;
+  const isMarksheetPresent = docs.marksheetPhoto.present;
+  const isMarksheetVerified = docs.marksheetPhoto.verified;
+  const hasMarksheetExemption = docs.marksheetPhoto.hasExemption;
+  const isMarksheetExceptionApproved = docs.marksheetPhoto.verified;
+  const isMarksheetExceptionRejected = docs.marksheetPhoto.rejected;
 
-  const isPhotoUnavailable = Boolean(
-    record.photoNotAvailable ||
-    record.childPhotoNotAvailable ||
-    record.bankingAndKyc?.photoNotAvailable ||
-    record.bankingAndKyc?.childPhotoNotAvailable ||
-    record.documentExemptions?.childPhoto ||
-    record.documentExemptions?.photo
-  );
-  const photoReason = String(
-    record.photoNotAvailableReason ||
-    record.childPhotoNotAvailableReason ||
-    record.bankingAndKyc?.photoNotAvailableReason ||
-    record.bankingAndKyc?.childPhotoNotAvailableReason ||
-    record.documentExemptionReasons?.childPhoto ||
-    record.documentExemptionReasons?.photo ||
-    ''
-  ).trim();
-  const hasPhotoExemption = isPhotoUnavailable && photoReason.length >= 2;
-
-  const isFeeReceiptUnavailable = Boolean(
-    record.feeReceiptNotAvailable ||
-    record.educationExpenses?.feeReceiptNotAvailable ||
-    record.educationExpenses?.notAvailable ||
-    record.documentExemptions?.feeReceipt
-  );
-  const feeReceiptReason = String(
-    record.feeReceiptNotAvailableReason ||
-    record.educationExpenses?.feeReceiptNotAvailableReason ||
-    record.educationExpenses?.notAvailableReason ||
-    record.documentExemptionReasons?.feeReceipt ||
-    ''
-  ).trim();
-  const hasFeeReceiptExemption = isFeeReceiptUnavailable && feeReceiptReason.length >= 2;
-
-  const isMarksheetUnavailable = Boolean(
-    record.marksheetNotAvailable ||
-    record.educationExpenses?.marksheetNotAvailable ||
-    record.educationExpenses?.notAvailable ||
-    record.documentExemptions?.marksheet
-  );
-  const marksheetReason = String(
-    record.marksheetNotAvailableReason ||
-    record.educationExpenses?.marksheetNotAvailableReason ||
-    record.educationExpenses?.notAvailableReason ||
-    record.documentExemptionReasons?.marksheet ||
-    ''
-  ).trim();
-  const hasMarksheetExemption = isMarksheetUnavailable && marksheetReason.length >= 2;
-
-  const feeVal =
-    record.feeReceiptPhotoUrl ||
-    record.fee_receipt_photo_url ||
-    record.educationExpenses?.feeReceiptPhotoUrl ||
-    record['64\nSchool Fee Receipt Link'] ||
-    record['School Fee Receipt Link'] ||
-    record.raw_payload?.educationExpenses?.feeReceiptPhotoUrl;
-  const isFeeReceiptPresent = isEnrolled ? isAttachmentPresent(feeVal, record.hasFeeReceipt) : false;
-  const isFeeReceiptVerified = Boolean(
-    record.isFeeReceiptVerified ||
-    record.feeReceiptVerified ||
-    record.documentVerification?.feeReceiptVerified ||
-    record.documentStatus?.verifiedDocs?.includes('Fee Receipt')
-  );
-
-  const marksheetVal =
-    record.marksheetPhotoUrl ||
-    record.marksheet_photo_url ||
-    record.educationExpenses?.marksheetPhotoUrl ||
-    record['65\nMarksheet Photo Link'] ||
-    record['Marksheet Photo Link'] ||
-    record.raw_payload?.educationExpenses?.marksheetPhotoUrl;
-  const isMarksheetPresent = isEnrolled ? isAttachmentPresent(marksheetVal, record.hasMarksheet) : false;
-  const isMarksheetVerified = Boolean(
-    record.isMarksheetVerified ||
-    record.marksheetVerified ||
-    record.documentVerification?.marksheetVerified ||
-    record.documentStatus?.verifiedDocs?.includes('Marksheet')
-  );
-
-  // Document review states & exception resolution
-  const isAadhaarExceptionApproved = Boolean(
-    record.aadhaarExceptionApproved ||
-    record.documentVerification?.aadhaarVerified ||
-    record.documentExemptionsApproved?.includes('Aadhaar') ||
-    record.documentStatus?.verifiedDocs?.includes('Aadhaar') ||
-    (isAadhaarVerified && hasAadhaarExemption)
-  );
-  const isAadhaarExceptionRejected = Boolean(
-    record.aadhaarExceptionRejected ||
-    record.documentVerification?.aadhaarRejected ||
-    record.documentExemptionsRejected?.includes('Aadhaar') ||
-    record.documentStatus?.rejectedDocs?.includes('Aadhaar')
-  );
-
-  const isPhotoExceptionApproved = Boolean(
-    record.photoExceptionApproved ||
-    record.childPhotoExceptionApproved ||
-    record.documentVerification?.photoVerified ||
-    record.documentExemptionsApproved?.includes('Photo') ||
-    record.documentStatus?.verifiedDocs?.includes('Photo') ||
-    (isPhotoVerified && hasPhotoExemption)
-  );
-  const isPhotoExceptionRejected = Boolean(
-    record.photoExceptionRejected ||
-    record.childPhotoExceptionRejected ||
-    record.documentVerification?.photoRejected ||
-    record.documentExemptionsRejected?.includes('Photo') ||
-    record.documentStatus?.rejectedDocs?.includes('Photo')
-  );
-
-  const isFeeReceiptExceptionApproved = Boolean(
-    record.feeReceiptExceptionApproved ||
-    record.documentVerification?.feeReceiptVerified ||
-    record.documentExemptionsApproved?.includes('Fee Receipt') ||
-    record.documentStatus?.verifiedDocs?.includes('Fee Receipt') ||
-    (isFeeReceiptVerified && hasFeeReceiptExemption)
-  );
-  const isFeeReceiptExceptionRejected = Boolean(
-    record.feeReceiptExceptionRejected ||
-    record.documentVerification?.feeReceiptRejected ||
-    record.documentExemptionsRejected?.includes('Fee Receipt') ||
-    record.documentStatus?.rejectedDocs?.includes('Fee Receipt')
-  );
-
-  const isMarksheetExceptionApproved = Boolean(
-    record.marksheetExceptionApproved ||
-    record.documentVerification?.marksheetVerified ||
-    record.documentExemptionsApproved?.includes('Marksheet') ||
-    record.documentStatus?.verifiedDocs?.includes('Marksheet') ||
-    (isMarksheetVerified && hasMarksheetExemption)
-  );
-  const isMarksheetExceptionRejected = Boolean(
-    record.marksheetExceptionRejected ||
-    record.documentVerification?.marksheetRejected ||
-    record.documentExemptionsRejected?.includes('Marksheet') ||
-    record.documentStatus?.rejectedDocs?.includes('Marksheet')
-  );
-
-  const passbookReview: DocumentReviewState = !bankFields.passbookProof
+  const passbookReview: DocumentReviewState = !bankFields.passbookProof && !docs.passbookPhoto.present
     ? 'missing'
-    : record.isPassbookVerified
+    : docs.passbookPhoto.verified
     ? 'verified'
     : 'uploaded';
 
@@ -613,18 +427,19 @@ export function deriveSubmissionStages(rawRecord: any): SubmissionStages {
     ? 'verified'
     : 'uploaded';
 
-  const feeReceiptReview: DocumentReviewState = (!isEducationApplicable || !isEnrolled)
-    ? 'not_applicable'
-    : isFeeReceiptPresent
+  // If uploaded (e.g. marksheet/fee receipt on Completed schooling), surface real upload instead of suppressing to not_applicable
+  const feeReceiptReview: DocumentReviewState = isFeeReceiptPresent
     ? (isFeeReceiptVerified ? 'verified' : 'uploaded')
+    : !isSchoolDocsApplicable
+    ? 'not_applicable'
     : hasFeeReceiptExemption
     ? (isFeeReceiptExceptionRejected ? 'rejected' : isFeeReceiptExceptionApproved ? 'verified' : 'not_available_reason_recorded')
     : 'missing';
 
-  const marksheetReview: DocumentReviewState = (!isEducationApplicable || !isEnrolled)
-    ? 'not_applicable'
-    : isMarksheetPresent
+  const marksheetReview: DocumentReviewState = isMarksheetPresent
     ? (isMarksheetVerified ? 'verified' : 'uploaded')
+    : !isSchoolDocsApplicable
+    ? 'not_applicable'
     : hasMarksheetExemption
     ? (isMarksheetExceptionRejected ? 'rejected' : isMarksheetExceptionApproved ? 'verified' : 'not_available_reason_recorded')
     : 'missing';

@@ -31,6 +31,7 @@ import { LocationFetchButton } from '@/components/ui/LocationFetchButton';
 import { BilingualAddressBlock } from '@/components/forms/BilingualAddressBlock';
 import { CaregiverContactFields } from '@/components/forms/CaregiverContactFields';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
 import { Fingerprint, Users } from 'lucide-react';
 import { AnimatedAppetiteSelector } from '@/components/ui/AnimatedAppetiteSelector';
@@ -998,6 +999,7 @@ export default function ResumeDraftSinglePage() {
   };
 
   const handleSubmit = async () => {
+    cosmicSound.primeFromGesture();
     setFormError(null);
     setIsSubmitting(true);
 
@@ -1874,64 +1876,24 @@ export default function ResumeDraftSinglePage() {
         {isSectionApplicable('banking', selectedCategories) && (
         <section id="sec-banking" className={`neon-section relative pt-2.5 sm:pt-3 px-3 sm:px-6 pb-5 sm:pb-6 pr-3 sm:pr-13 space-y-4 scroll-mt-20 ${SC.banking.bg}`} style={{"--neon-mid":SC.banking.neonMid,"--neon-far":SC.banking.neonFar,"--neon-border":SC.banking.neonBorder} as React.CSSProperties}>
           <SectionVerticalTitle number={sectionStepNumbers['banking'] || '03'} title={t('sec_banking', currentLanguage)} colorScheme={SC.banking} />
-          <SectionHeader prefix="Secure " emphasis="banking" suffix=" & payment details" emphasisColor="text-amber-600" borderColor="border-amber-100/80" eyebrowColor="text-amber-500/90" errorCount={errorsBySection['banking']?.length || 0} />
+          <SectionHeader prefix="Identity " emphasis="documents" suffix=" & verification" emphasisColor="text-amber-600" borderColor="border-amber-100/80" eyebrowColor="text-amber-500/90" errorCount={errorsBySection['banking']?.length || 0} />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-            <div id="q-bank-holder" className={`sm:col-span-2 ${getHighlightClass('q-bank-holder')}`}>
-              <Input
-                label={t('bank_acc_holder', currentLanguage)}
-                value={formData.bankAccountHolderName}
-                onChange={(e) => setFormData({ ...formData, bankAccountHolderName: e.target.value })}
-                placeholder="Name as printed in passbook"
-              />
-            </div>
-
-            <div id="q-bank-num" className={`sm:col-span-2 ${getHighlightClass('q-bank-num')}`}>
-              <Input
-                label={t('bank_acc_num', currentLanguage)}
-                value={formData.bankAccountNumber}
-                onChange={(e) => setFormData({ ...formData, bankAccountNumber: e.target.value })}
-                placeholder="e.g. 10023456789"
-              />
-            </div>
-
-            <div id="q-bank-ifsc" className={`sm:col-span-2 ${getHighlightClass('q-bank-ifsc')}`}>
-              <Input
-                label={t('bank_ifsc', currentLanguage)}
-                value={formData.bankIfscCode}
-                onChange={(e) => setFormData({ ...formData, bankIfscCode: e.target.value.toUpperCase() })}
-                placeholder="e.g. SBIN0001234"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <Input
-                label="BANK LINKED MOBILE NUMBER"
-                type="tel"
-                maxLength={10}
-                value={formData.bankLinkedMobileNumber}
-                onChange={(e) =>
-                  setFormData({ ...formData, bankLinkedMobileNumber: e.target.value.replace(/\D/g, '') })
-                }
-                placeholder="e.g. 9822012345"
-              />
-            </div>
+          {/* Post-approval bank deferral notice: bank account & passbook are captured only after Leadership approval */}
+          <div
+            data-testid="bank-deferred-notice"
+            className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 space-y-0.5"
+          >
+            <p className="font-bold">Bank details will be collected after approval.</p>
+            <p className="text-[11px] font-medium text-amber-900">
+              बैंक विवरण स्वीकृति के बाद एकत्र किए जाएंगे।
+            </p>
+            <p className="text-[11px] text-amber-800/90">
+              Please upload the Aadhaar Card and Child Passport Size Photo below now. Bank account details and Passbook photo will unlock in your Approved - Bank pending queue after approval.
+            </p>
           </div>
 
-          {/* Verification Photo Attachments */}
-          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <PhotoUpload
-              id="banking-passbookPhotoUrl"
-              label="PASSBOOK FRONT PAGE PHOTO"
-              value={formData.passbookPhotoUrl}
-              onChange={(url) => setFormData((prev) => ({ ...prev, passbookPhotoUrl: url || '' }))}
-              allowNotAvailable={true}
-              notAvailable={formData.passbookNotAvailable}
-              onNotAvailableChange={(checked) => setFormData((prev) => ({ ...prev, passbookNotAvailable: checked }))}
-              notAvailableReason={formData.passbookNotAvailableReason}
-              onNotAvailableReasonChange={(reason) => setFormData((prev) => ({ ...prev, passbookNotAvailableReason: reason }))}
-            />
-
+          {/* Verification Photo Attachments (Aadhaar & Child Photo only pre-approval) */}
+          <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <PhotoUpload
               id="banking-aadhaarCardPhotoUrl"
               label="AADHAAR CARD PHOTO"

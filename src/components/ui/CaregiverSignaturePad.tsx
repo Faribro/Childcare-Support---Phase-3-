@@ -15,6 +15,7 @@ import {
   FileCheck,
   ShieldCheck,
   Undo2,
+  Lock,
 } from 'lucide-react';
 
 interface Point {
@@ -40,6 +41,8 @@ interface CaregiverSignaturePadProps {
   onSignatureSaved?: (blob: Blob) => void;
   onSignatureCleared?: () => void;
   isSaved?: boolean;
+  /** Defaults to true when initialSignatureUrl is non-empty (Edit Mode locked preview). */
+  lockedPreviewByDefault?: boolean;
 }
 
 function getOptimizedSignatureDataUrl(canvas: HTMLCanvasElement): string {
@@ -74,18 +77,44 @@ export function CaregiverSignaturePad({
   onSignatureSaved,
   onSignatureCleared,
   isSaved: externalIsSaved,
+  lockedPreviewByDefault,
 }: CaregiverSignaturePadProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Stroke[]>([]);
   const currentStrokeRef = useRef<Stroke | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
+  const hasUserReplacedRef = useRef<boolean>(false);
+  const preservedInitialUrlRef = useRef<string>(initialSignatureUrl?.trim() || '');
 
+  useEffect(() => {
+    const trimmed = initialSignatureUrl?.trim() || '';
+    if (trimmed && !hasUserReplacedRef.current) {
+      preservedInitialUrlRef.current = trimmed;
+    }
+  }, [initialSignatureUrl]);
+
+  const effectiveInitialUrl = (initialSignatureUrl?.trim() || preservedInitialUrlRef.current || '').trim();
+  const hasSavedInitialUrl = effectiveInitialUrl.length > 0;
+  const useLockedPreview = lockedPreviewByDefault ?? hasSavedInitialUrl;
+
+  const [isEditingSignature, setIsEditingSignature] = useState(!useLockedPreview);
+  const [showReplaceConfirm, setShowReplaceConfirm] = useState(false);
+  const [isCanvasArmed, setIsCanvasArmed] = useState(false);
   const [isDrawing, setIsDrawing] = useState(false);
   const [strokeCount, setStrokeCount] = useState(0);
   const [isSavedLocal, setIsSavedLocal] = useState(false);
   const [inkColor, setInkColor] = useState('#0F172A'); // Midnight Navy or Royal Blue
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+
+  useEffect(() => {
+    if (hasSavedInitialUrl && !hasUserReplacedRef.current && strokesRef.current.length === 0) {
+      setIsEditingSignature(!useLockedPreview);
+      setShowReplaceConfirm(false);
+    }
+  }, [hasSavedInitialUrl, useLockedPreview]);
 
   // Redraw all strokes onto canvas with high-DPI scaling
   const redraw = useCallback(() => {
@@ -198,8 +227,11 @@ export function CaregiverSignaturePad({
     };
   }, [syncCanvasDimensions]);
 
-  // Load existing signature from IndexedDB or initialSignatureUrl
+  // Load existing signature from IndexedDB or initialSignatureUrl when not in locked preview mode
   useEffect(() => {
+    if (!isEditingSignature || useLockedPreview) {
+      return;
+    }
     let active = true;
     async function loadExisting() {
       try {
@@ -229,25 +261,6 @@ export function CaregiverSignaturePad({
           if (onSignatureSaved) onSignatureSaved(stored.blob);
           return;
         }
-
-        if (initialSignatureUrl && active) {
-          setIsSavedLocal(true);
-          const img = new Image();
-          img.onload = () => {
-            if (!active) return;
-            syncCanvasDimensions();
-            const canvas = canvasRef.current;
-            if (canvas) {
-              const ctx = canvas.getContext('2d');
-              if (ctx) {
-                const rect = canvas.getBoundingClientRect();
-                ctx.drawImage(img, 0, 0, rect.width, rect.height);
-                setStrokeCount(1);
-              }
-            }
-          };
-          img.src = initialSignatureUrl;
-        }
       } catch (err) {
         console.error('Failed to load caregiver signature:', err);
       }
@@ -256,7 +269,7 @@ export function CaregiverSignaturePad({
     return () => {
       active = false;
     };
-  }, [submissionUuid, fallbackUuid, initialSignatureUrl, onSignatureSaved, syncCanvasDimensions]);
+  }, [isEditingSignature, useLockedPreview, submissionUuid, fallbackUuid, onSignatureSaved, syncCanvasDimensions]);
 
   // Precise pointer coordinate getter
   const getPointerPos = (e: React.PointerEvent<HTMLCanvasElement>): Point => {
@@ -271,10 +284,42 @@ export function CaregiverSignaturePad({
     };
   };
 
+  const cancelActiveStrokeForMultiTouch = useCallback(() => {
+    if (activePointerIdRef.current !== null && canvasRef.current) {
+      try {
+        if (canvasRef.current.hasPointerCapture?.(activePointerIdRef.current)) {
+          canvasRef.current.releasePointerCapture(activePointerIdRef.current);
+        }
+      } catch (_) {}
+    }
+    activePointerIdRef.current = null;
+    currentStrokeRef.current = null;
+    setIsDrawing(false);
+    redraw();
+  }, [redraw]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isEditingSignature) return;
+    activePointersRef.current.add(e.pointerId);
+
+    // Multi-touch or secondary finger: cancel in-progress stroke and allow clean scroll/pinch recovery
+    if (!e.isPrimary || activePointersRef.current.size > 1 || (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId)) {
+      cancelActiveStrokeForMultiTouch();
+      return;
+    }
+
+    // In touch mode while idle/unarmed, keep vertical page scroll free instead of trapping touches
+    if (e.pointerType === 'touch' && !isCanvasArmed) {
+      return;
+    }
+
     e.preventDefault();
+    activePointerIdRef.current = e.pointerId;
+    if (!isCanvasArmed) {
+      setIsCanvasArmed(true);
+    }
     try {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      e.currentTarget.setPointerCapture?.(e.pointerId);
     } catch (_) {}
 
     const canvas = canvasRef.current;
@@ -295,6 +340,9 @@ export function CaregiverSignaturePad({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.size > 1 || e.pointerId !== activePointerIdRef.current) {
+      return;
+    }
     if (!isDrawing || !currentStrokeRef.current) return;
     e.preventDefault();
 
@@ -379,14 +427,34 @@ export function CaregiverSignaturePad({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (e.pointerId !== activePointerIdRef.current) {
+      return;
+    }
+    activePointerIdRef.current = null;
     try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
     } catch (_) {}
     finishDrawing();
   };
 
-  const handlePointerCancel = () => {
-    finishDrawing();
+  const handlePointerCancel = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e) {
+      activePointersRef.current.delete(e.pointerId);
+      if (e.pointerId === activePointerIdRef.current) {
+        try {
+          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch (_) {}
+        cancelActiveStrokeForMultiTouch();
+      }
+      return;
+    }
+    activePointersRef.current.clear();
+    cancelActiveStrokeForMultiTouch();
   };
 
   // Undo the last stroke
@@ -400,7 +468,7 @@ export function CaregiverSignaturePad({
 
     const canvas = canvasRef.current;
     if (canvas && onSignatureChange) {
-      onSignatureChange(strokesRef.current.length > 0 ? canvas.toDataURL('image/png') : '');
+      onSignatureChange(strokesRef.current.length > 0 ? getOptimizedSignatureDataUrl(canvas) : '');
     }
 
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
@@ -413,7 +481,7 @@ export function CaregiverSignaturePad({
     }
   };
 
-  // Clear all strokes
+  // Clear all strokes (never wipes original server signature until user saves revision)
   const handleClear = async () => {
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     strokesRef.current = [];
@@ -424,11 +492,46 @@ export function CaregiverSignaturePad({
     setShowClearConfirm(false);
     redraw();
 
-    if (submissionUuid) await deleteCaregiverSignatureBlob(submissionUuid);
-    if (fallbackUuid && fallbackUuid !== submissionUuid) await deleteCaregiverSignatureBlob(fallbackUuid);
-
-    if (onSignatureCleared) onSignatureCleared();
+    if (!hasSavedInitialUrl) {
+      if (submissionUuid) await deleteCaregiverSignatureBlob(submissionUuid);
+      if (fallbackUuid && fallbackUuid !== submissionUuid) await deleteCaregiverSignatureBlob(fallbackUuid);
+      if (onSignatureCleared) onSignatureCleared();
+    }
     if (onSignatureChange) onSignatureChange('');
+  };
+
+  const handleConfirmChangeSignature = () => {
+    hasUserReplacedRef.current = true;
+    strokesRef.current = [];
+    currentStrokeRef.current = null;
+    setStrokeCount(0);
+    setIsSavedLocal(false);
+    setShowReplaceConfirm(false);
+    setIsEditingSignature(true);
+    setIsCanvasArmed(true);
+    setStatusMessage(null);
+    setTimeout(() => {
+      syncCanvasDimensions();
+      redraw();
+    }, 0);
+  };
+
+  const handleCancelKeepExisting = () => {
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    hasUserReplacedRef.current = false;
+    strokesRef.current = [];
+    currentStrokeRef.current = null;
+    activePointersRef.current.clear();
+    activePointerIdRef.current = null;
+    setStrokeCount(0);
+    setIsCanvasArmed(false);
+    setShowReplaceConfirm(false);
+    setShowClearConfirm(false);
+    setIsEditingSignature(false);
+    setStatusMessage(null);
+    if (effectiveInitialUrl && onSignatureChange) {
+      onSignatureChange(effectiveInitialUrl);
+    }
   };
 
   // Manual trigger for saving
@@ -468,110 +571,215 @@ export function CaregiverSignaturePad({
         </div>
       </div>
 
-      {/* Advanced Interactive Canvas */}
-      <div className="relative border-2 border-dashed border-slate-300 hover:border-purple-400 rounded-xl bg-[#FAFBFD] overflow-hidden touch-none transition-colors">
-        <canvas
-          ref={canvasRef}
-          className="w-full h-[190px] sm:h-[210px] cursor-crosshair bg-transparent block touch-none"
-          style={{ touchAction: 'none' }}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
-        />
-
-        {/* Empty state prompt */}
-        {!hasContent && (
-          <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center text-slate-400">
-            <PenTool className="h-6 w-6 mb-1 opacity-30 animate-pulse" />
-            <span className="text-xs font-semibold text-slate-400">Sign on the line above</span>
-          </div>
-        )}
-
-        {/* Verified & Saved Badge */}
-        {(isSavedLocal || externalIsSaved) && (
-          <div className="absolute top-2.5 right-2.5 flex items-center space-x-1.5 bg-emerald-50 text-emerald-800 border border-emerald-300/90 px-3 py-1 rounded-full text-[11px] font-bold shadow-xs">
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-            <span>Signature Verified &amp; Saved</span>
-          </div>
-        )}
-
-        {/* Ink Color Picker */}
-        <div className="absolute bottom-2 left-2 flex items-center space-x-1.5 bg-white/90 backdrop-blur-xs border border-slate-200 rounded-lg px-2 py-1 text-[10px] font-bold text-slate-600 shadow-2xs">
-          <span>Ink:</span>
-          <button
-            type="button"
-            onClick={() => setInkColor('#0F172A')}
-            title="Midnight Slate"
-            className={`w-4 h-4 rounded-full bg-[#0F172A] transition-transform ${inkColor === '#0F172A' ? 'ring-2 ring-purple-500 scale-110' : 'opacity-70'}`}
-          />
-          <button
-            type="button"
-            onClick={() => setInkColor('#1E3A8A')}
-            title="Royal Blue Ink"
-            className={`w-4 h-4 rounded-full bg-[#1E3A8A] transition-transform ${inkColor === '#1E3A8A' ? 'ring-2 ring-purple-500 scale-110' : 'opacity-70'}`}
-          />
-        </div>
-      </div>
-
-      {/* Action Buttons Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
-        {showClearConfirm ? (
-          <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 p-2 rounded-xl text-xs">
-            <span className="text-rose-800 font-semibold">Clear signature?</span>
-            <button
-              type="button"
-              onClick={handleClear}
-              className="min-h-[44px] px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-700 cursor-pointer"
-            >
-              Yes, Clear
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowClearConfirm(false)}
-              className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
-            >
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={!hasContent}
-              className="min-h-[44px] touch-target inline-flex items-center justify-center space-x-1 px-3 py-2 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
-            >
-              <Undo2 className="h-4 w-4 text-slate-500" />
-              <span>Undo</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowClearConfirm(true)}
-              disabled={!hasContent}
-              className="min-h-[48px] touch-target-48 inline-flex items-center justify-center space-x-1.5 px-3.5 py-2 rounded-xl border border-rose-200 text-rose-700 bg-white hover:bg-rose-50 text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
-            >
-              <Trash2 className="h-4 w-4 text-rose-500" />
-              <span>Clear</span>
-            </button>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={handleSaveSignature}
-          disabled={!hasContent}
-          className={`min-h-[48px] touch-target-48 inline-flex items-center justify-center space-x-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs ${
-            isSavedLocal
-              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-              : 'bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed'
-          }`}
+      {/* Locked Preview (Edit Mode) OR Scroll-Safe Signature Pad */}
+      {!isEditingSignature && hasSavedInitialUrl ? (
+        <div
+          data-testid="signature-locked-preview"
+          className="relative rounded-xl border border-slate-200 bg-[#FAFBFD] p-3.5 space-y-3"
+          style={{ touchAction: 'pan-y' }}
         >
-          <CheckCircle2 className="h-4 w-4" />
-          <span>{isSavedLocal ? 'Signature Confirmed' : 'Save & Confirm Signature'}</span>
-        </button>
-      </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+              <Lock className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Saved Signature Locked (Scroll Safe)</span>
+            </span>
+          </div>
+          <div className="h-[170px] w-full flex items-center justify-center bg-white rounded-lg border border-slate-200 overflow-hidden" style={{ touchAction: 'pan-y' }}>
+            <img
+              src={effectiveInitialUrl}
+              alt="Saved caregiver signature preview"
+              className="max-h-full max-w-full object-contain pointer-events-none select-none"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            {!showReplaceConfirm ? (
+              <button
+                type="button"
+                onClick={() => setShowReplaceConfirm(true)}
+                className="min-h-[48px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <PenTool className="w-4 h-4 text-purple-600" />
+                <span>Change signature</span>
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl p-2.5 w-full">
+                <span className="text-xs font-semibold text-amber-950 flex-1">
+                  Replace saved caregiver signature? Your existing signature stays safe until you save this revision.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleConfirmChangeSignature}
+                  className="min-h-[48px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Confirm replace
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowReplaceConfirm(false)}
+                  className="min-h-[48px] px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Keep existing
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div
+            className={`relative border-2 border-dashed rounded-xl bg-[#FAFBFD] overflow-hidden transition-colors ${
+              isCanvasArmed
+                ? 'border-purple-400 touch-none'
+                : 'border-slate-300 hover:border-purple-400 touch-pan-y'
+            }`}
+            style={{ touchAction: isCanvasArmed ? 'none' : 'pan-y' }}
+          >
+            <canvas
+              ref={canvasRef}
+              className={`w-full h-[190px] sm:h-[210px] cursor-crosshair bg-transparent block ${
+                isCanvasArmed ? 'touch-none' : 'touch-pan-y'
+              }`}
+              style={{ touchAction: isCanvasArmed ? 'none' : 'pan-y' }}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
+              onLostPointerCapture={() => {
+                activePointerIdRef.current = null;
+                finishDrawing();
+              }}
+            />
+
+            {/* Touch-scroll safety overlay: leaves vertical scroll untrapped until user taps to sign */}
+            {!isCanvasArmed && !hasContent && (
+              <div
+                className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-500 pointer-events-none"
+                style={{ touchAction: 'pan-y' }}
+              >
+                <button
+                  type="button"
+                  data-testid="arm-signature-pad-btn"
+                  onClick={() => setIsCanvasArmed(true)}
+                  className="pointer-events-auto min-h-[48px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/95 hover:bg-purple-50 border border-purple-200 text-purple-800 text-xs font-bold shadow-xs cursor-pointer"
+                >
+                  <PenTool className="h-4 w-4 text-purple-600" />
+                  <span>Tap to Sign Inside Box</span>
+                </button>
+                <span className="text-[11px] font-medium text-slate-500 bg-[#FAFBFD]/95 px-2.5 py-0.5 rounded-full text-center max-w-[90%] leading-tight">
+                  Swipe to scroll page; tap button above to sign
+                </span>
+              </div>
+            )}
+
+            {isCanvasArmed && (
+              <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 z-10">
+                <button
+                  type="button"
+                  onClick={() => setIsCanvasArmed(false)}
+                  className="min-h-[36px] inline-flex items-center gap-1 bg-white/95 hover:bg-slate-50 text-slate-700 border border-slate-200 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-2xs cursor-pointer"
+                >
+                  <Lock className="h-3 w-3 text-slate-500" />
+                  <span>Done Signing (Scroll Page)</span>
+                </button>
+              </div>
+            )}
+
+            {/* Verified & Saved Badge */}
+            {(isSavedLocal || externalIsSaved) && (
+              <div className="absolute top-2.5 right-2.5 flex items-center space-x-1.5 bg-emerald-50 text-emerald-800 border border-emerald-300/90 px-3 py-1 rounded-full text-[11px] font-bold shadow-xs">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Signature Verified &amp; Saved</span>
+              </div>
+            )}
+
+            {/* Ink Color Picker */}
+            <div className="absolute bottom-2 left-2 flex items-center space-x-1.5 bg-white/90 backdrop-blur-xs border border-slate-200 rounded-lg px-2 py-1 text-[10px] font-bold text-slate-600 shadow-2xs">
+              <span>Ink:</span>
+              <button
+                type="button"
+                onClick={() => setInkColor('#0F172A')}
+                title="Midnight Slate"
+                className={`w-4 h-4 rounded-full bg-[#0F172A] transition-transform ${inkColor === '#0F172A' ? 'ring-2 ring-purple-500 scale-110' : 'opacity-70'}`}
+              />
+              <button
+                type="button"
+                onClick={() => setInkColor('#1E3A8A')}
+                title="Royal Blue Ink"
+                className={`w-4 h-4 rounded-full bg-[#1E3A8A] transition-transform ${inkColor === '#1E3A8A' ? 'ring-2 ring-purple-500 scale-110' : 'opacity-70'}`}
+              />
+            </div>
+          </div>
+
+          {/* Action Buttons Toolbar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+            {showClearConfirm ? (
+              <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 p-2 rounded-xl text-xs">
+                <span className="text-rose-800 font-semibold">Clear signature?</span>
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  className="min-h-[44px] px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-700 cursor-pointer"
+                >
+                  Yes, Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowClearConfirm(false)}
+                  className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={!hasContent}
+                  className="min-h-[44px] touch-target inline-flex items-center justify-center space-x-1 px-3 py-2 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
+                >
+                  <Undo2 className="h-4 w-4 text-slate-500" />
+                  <span>Undo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowClearConfirm(true)}
+                  disabled={!hasContent}
+                  className="min-h-[48px] touch-target-48 inline-flex items-center justify-center space-x-1.5 px-3.5 py-2 rounded-xl border border-rose-200 text-rose-700 bg-white hover:bg-rose-50 text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
+                >
+                  <Trash2 className="h-4 w-4 text-rose-500" />
+                  <span>Clear</span>
+                </button>
+
+                {hasSavedInitialUrl && (
+                  <button
+                    type="button"
+                    onClick={handleCancelKeepExisting}
+                    className="min-h-[48px] inline-flex items-center justify-center px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel / Keep existing
+                  </button>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleSaveSignature}
+              disabled={!hasContent}
+              className={`min-h-[48px] touch-target-48 inline-flex items-center justify-center space-x-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs ${
+                isSavedLocal
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed'
+              }`}
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              <span>{isSavedLocal ? 'Signature Confirmed' : 'Save & Confirm Signature'}</span>
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Accessible Alternative Protocol Note */}
       <div className="pt-2 border-t border-slate-100 flex items-start gap-2 text-[11px] text-slate-500">

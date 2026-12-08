@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { AssessmentRecord } from '@/types/domain';
 import { AnimatedHeartUnlock } from '@/components/ui/AnimatedHeartUnlock';
+import { markNavigatedFromWorkspace } from '@/lib/navigation/workspaceHistory';
 import { DraftCard } from '@/components/forms/DraftCard';
 import { MiniatureGardenPlayground } from '@/components/garden/MiniatureGardenPlayground';
 import { useScrollSoundscape } from '@/lib/audio/useScrollSoundscape';
@@ -440,6 +441,7 @@ export function DesktopComicWorkspace({
             onPreLaunch={onStartNewSurvey}
             onFormReady={onFormReady || (() => {
               if (typeof window !== 'undefined') {
+                markNavigatedFromWorkspace();
                 window.location.assign('/assessment/new');
               }
             })}

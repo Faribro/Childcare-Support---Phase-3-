@@ -18,6 +18,7 @@ import { DesktopComicWorkspace } from '@/components/dashboard/DesktopComicWorksp
 import { NeedsAttentionPanel } from '@/components/dashboard/NeedsAttentionPanel';
 import { submissionEvents } from '@/features/submission/submissionEvents';
 import { useEvaluationAccess, setEvaluationUnlocked } from '@/lib/auth/evaluationAccess';
+import { markWorkspaceHome, markNavigatedFromWorkspace } from '@/lib/navigation/workspaceHistory';
 import { WelcomeKiteOnboardingModal } from '@/components/auth/WelcomeKiteOnboardingModal';
 import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { subscribeSubmissionStatusChanged } from '@/lib/client/submissionSyncChannel';
@@ -426,12 +427,14 @@ export default function FieldWorkspacePage() {
       e.preventDefault();
       // 1. When offline, bypass auth gating and immediately navigate to cached shell
       if (typeof window !== 'undefined' && typeof navigator !== 'undefined' && !navigator.onLine) {
+        markNavigatedFromWorkspace();
         window.location.assign('/assessment/new');
         return false;
       }
 
       // 2. Returning user with valid verified session or existing stored profile proceeds directly
       if (checkAuth()) {
+        markNavigatedFromWorkspace();
         return true;
       }
 
@@ -444,6 +447,7 @@ export default function FieldWorkspacePage() {
 
   useEffect(() => {
     isMountedRef.current = true;
+    markWorkspaceHome();
 
     // Independent concurrent initialization
     refreshDrafts();
@@ -533,7 +537,7 @@ export default function FieldWorkspacePage() {
       unsubRetrying();
       unsubFailed();
     };
-  }, [refreshDrafts, refreshWaiting, refreshSubmitted]);
+  }, [isLoaded, user?.isVerified, refreshDrafts, refreshWaiting, refreshSubmitted]);
 
   const handleDeleteDraft = async (id: number): Promise<void> => {
     // Optimistic remove — instant visual feedback
@@ -553,6 +557,7 @@ export default function FieldWorkspacePage() {
       handleRequireAuth();
       return;
     }
+    markNavigatedFromWorkspace();
     router.push(`/assessment/draft/${id}`);
   };
 

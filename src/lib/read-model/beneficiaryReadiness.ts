@@ -114,13 +114,31 @@ export function isAttachmentPresent(val: any, confirmedBoolean?: boolean): boole
 
   // Handle trusted private attachment metadata object
   if (typeof val === 'object') {
+    const inlineObjectRef =
+      val.gcsUri ||
+      val.gsUri ||
+      val.url ||
+      val.uri ||
+      val.link ||
+      val.signedUrl ||
+      val.storagePath ||
+      val.storageKey ||
+      val.assetId ||
+      val.dataUrl ||
+      val.fileData;
+
     // Explicit status field (e.g. from storage service / API normalization)
     if (typeof val.status === 'string') {
       const s = val.status.trim().toUpperCase();
       if (['MISSING', 'PENDING', 'FAILED', 'NOT_UPLOADED', 'DELETED', 'REJECTED'].includes(s)) {
         return false;
       }
-      if (['UPLOADED', 'STORED', 'CAPTURED', 'VERIFIED', 'PRESENT', 'COMPLETED', 'CAPTURED_LOCAL', 'SYNCED'].includes(s)) {
+      if (s === 'CAPTURED_LOCAL') {
+        if (!inlineObjectRef) {
+          return false;
+        }
+      }
+      if (['UPLOADED', 'STORED', 'CAPTURED', 'VERIFIED', 'PRESENT', 'COMPLETED', 'SYNCED'].includes(s)) {
         return true;
       }
     }
@@ -138,6 +156,7 @@ export function isAttachmentPresent(val: any, confirmedBoolean?: boolean): boole
       val.storageId ||
       val.storageKey ||
       val.storage_key ||
+      val.storagePath ||
       val.fileId ||
       val.file_id ||
       val.key ||
@@ -147,14 +166,14 @@ export function isAttachmentPresent(val: any, confirmedBoolean?: boolean): boole
     if (typeof rawAssetId === 'string') {
       const trimmedAsset = rawAssetId.trim();
       const lowerAsset = trimmedAsset.toLowerCase();
-      const invalidAssetPlaceholders = ['—', '-', 'n/a', 'none', 'null', 'undefined', 'missing', 'pending', 'not uploaded', 'data_url_stored_pending_auth'];
+      const invalidAssetPlaceholders = ['—', '-', 'n/a', 'none', 'null', 'undefined', 'missing', 'pending', 'not uploaded', 'data_url_stored_pending_auth', 'captured_local'];
       if (trimmedAsset && !invalidAssetPlaceholders.includes(lowerAsset)) {
         return true;
       }
     }
 
-    // Check nested URL or URI if present in metadata object
-    const nestedRef = val.url || val.uri || val.link || val.signedUrl;
+    // Check nested URL or URI (including GCS URIs) if present in metadata object
+    const nestedRef = val.gcsUri || val.gsUri || val.url || val.uri || val.link || val.signedUrl || val.dataUrl || val.fileData;
     if (nestedRef && typeof nestedRef !== 'object') {
       return isAttachmentPresent(nestedRef);
     }
@@ -203,13 +222,13 @@ export function isAttachmentPresent(val: any, confirmedBoolean?: boolean): boole
       return false;
     }
 
-    // Direct Web URL, Base64 / Blob data URL, or authenticated server proxy endpoint
+    // Direct Web URL, Base64 / Blob data URL, or valid authenticated server proxy endpoint
     if (
       lower.startsWith('http://') ||
       lower.startsWith('https://') ||
       lower.startsWith('data:') ||
       lower.startsWith('blob:') ||
-      lower.startsWith('/api/submissions/')
+      /^\/api\/submissions\/[^/?]+\/asset\?(?:.*&)?docType=[^&\s]+/i.test(trimmed)
     ) {
       return true;
     }
@@ -259,21 +278,57 @@ export function isAttachmentPresent(val: any, confirmedBoolean?: boolean): boole
 }
 
 /**
+ * Safely extracts the education status label from nested or scalar representations,
+ * preventing `[object Object]` coercion when `educationStatus` is a nested object.
+ */
+export function extractEducationStatusString(raw: any): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const candidate =
+    (raw.educationStatus && typeof raw.educationStatus === 'object'
+      ? raw.educationStatus.educationStatus
+      : typeof raw.educationStatus === 'string'
+      ? raw.educationStatus
+      : '') ||
+    (raw.educationDetails && typeof raw.educationDetails === 'object'
+      ? raw.educationDetails.educationStatus
+      : '') ||
+    raw['49\nEducation Status'] ||
+    raw['49\\nEducation Status'] ||
+    raw['Education Status'] ||
+    raw['education status'] ||
+    raw.education?.educationStatus ||
+    raw.education?.education_status ||
+    (raw.payload?.educationStatus && typeof raw.payload.educationStatus === 'object'
+      ? raw.payload.educationStatus.educationStatus
+      : typeof raw.payload?.educationStatus === 'string'
+      ? raw.payload.educationStatus
+      : '') ||
+    (raw.raw_payload?.educationStatus && typeof raw.raw_payload.educationStatus === 'object'
+      ? raw.raw_payload.educationStatus.educationStatus
+      : typeof raw.raw_payload?.educationStatus === 'string'
+      ? raw.raw_payload.educationStatus
+      : '');
+  return typeof candidate === 'string' ? candidate.trim() : '';
+}
+
+/**
  * Determines whether a child is enrolled in school based on education fields.
  */
 export function isChildEnrolledInSchool(raw: any, schoolTypeStr?: string): boolean {
-  const schoolType = (schoolTypeStr || raw.schoolType || raw['53\nSchool Type'] || raw.educationStatus?.schoolType || raw.education?.schoolType || '').toString().toLowerCase();
-  const eduStatus = (raw.educationStatus || raw['49\nEducation Status'] || raw.education?.educationStatus || '').toString().toLowerCase();
+  const schoolType = (
+    schoolTypeStr ||
+    raw?.schoolType ||
+    raw?.['53\nSchool Type'] ||
+    raw?.['53\\nSchool Type'] ||
+    (typeof raw?.educationStatus === 'object' ? raw?.educationStatus?.schoolType : '') ||
+    raw?.education?.schoolType ||
+    ''
+  )
+    .toString()
+    .toLowerCase();
+  const eduStatus = extractEducationStatusString(raw).toLowerCase();
 
-  // Explicit enrollment boolean if present
-  if (typeof raw.schoolEnrolled === 'boolean') {
-    return raw.schoolEnrolled;
-  }
-  if (typeof raw.school_enrolled === 'boolean') {
-    return raw.school_enrolled;
-  }
-
-  // Check out-of-school patterns
+  // Explicit status text takes precedence over stale boolean flags (e.g. legacy school_enrolled=true on Completed schooling)
   if (
     schoolType.includes('not in school') ||
     schoolType.includes('out of school') ||
@@ -285,6 +340,14 @@ export function isChildEnrolledInSchool(raw: any, schoolTypeStr?: string): boole
     eduStatus.includes('completed')
   ) {
     return false;
+  }
+
+  // Explicit enrollment boolean if status text didn't classify out-of-school
+  if (typeof raw?.schoolEnrolled === 'boolean') {
+    return raw.schoolEnrolled;
+  }
+  if (typeof raw?.school_enrolled === 'boolean') {
+    return raw.school_enrolled;
   }
 
   return true;
@@ -345,6 +408,489 @@ export function normalizeApprovalStatus(rawApproved: any): {
   return { status: 'Unknown', isApproved: false };
 }
 
+export type CanonicalDocSlotKey =
+  | 'passbookPhoto'
+  | 'aadhaarCardPhoto'
+  | 'childPhoto'
+  | 'caregiverSignature'
+  | 'feeReceiptPhoto'
+  | 'marksheetPhoto';
+
+const DOC_SLOT_ATTACHMENT_ALIASES: Record<CanonicalDocSlotKey, string[]> = {
+  passbookPhoto: ['passbookphoto', 'passbook', 'passbookphotourl', 'bankpassbook', 'bankpassbookfrontpage'],
+  aadhaarCardPhoto: ['aadhaarcardphoto', 'aadhaar', 'aadhaarcard', 'aadhaarcardphotourl', 'aadhar'],
+  childPhoto: ['childphoto', 'photo', 'passportphoto', 'passportsizephoto', 'childphotourl'],
+  caregiverSignature: ['caregiversignature', 'signature', 'signaturedataurl', 'signatureurl', 'consent'],
+  feeReceiptPhoto: ['feereceiptphoto', 'feereceipt', 'fee_receipt', 'feereceiptphotourl', 'schoolfeereceipt'],
+  marksheetPhoto: [
+    'marksheetphoto',
+    'marksheet',
+    'marksheetphotourl',
+    'academicmarksheet',
+    'previousyearmarksheet',
+    'previousyearmarksheetphoto',
+    'previousyearmarksheetphotourl',
+    'previous_year_marksheet',
+    'previous_year_marksheet_photo',
+  ],
+};
+
+function collectRecordAttachments(raw: any): any[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const lists = [
+    raw.attachments,
+    raw.payload?.attachments,
+    raw.raw_payload?.attachments,
+    raw.assetHistory,
+    raw.payload?.assetHistory,
+    raw.raw_payload?.assetHistory,
+  ];
+  const merged: any[] = [];
+  for (const list of lists) {
+    if (Array.isArray(list)) merged.push(...list);
+  }
+  return merged;
+}
+
+/**
+ * Checks whether an `attachments[]` or `assetHistory[]` list contains an active uploaded entry
+ * for the given canonical document slot.
+ */
+export function hasAttachmentEntryForDoc(raw: any, slotKey: CanonicalDocSlotKey): boolean {
+  const aliases = DOC_SLOT_ATTACHMENT_ALIASES[slotKey] || [];
+  const entries = collectRecordAttachments(raw);
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rawType = String(entry.canonicalDocType || entry.docType || entry.type || entry.slot || '')
+      .trim()
+      .toLowerCase();
+    if (!rawType) continue;
+    const normalizedType = rawType.replace(/[^a-z0-9_]/g, '');
+    if (!aliases.includes(rawType) && !aliases.includes(normalizedType)) continue;
+
+    if (typeof entry.status === 'string') {
+      const s = entry.status.trim().toUpperCase();
+      if (['DELETED', 'REMOVED', 'REJECTED', 'FAILED', 'MISSING'].includes(s)) continue;
+    }
+
+    const candidateRef =
+      entry.gcsUri ||
+      entry.gsUri ||
+      entry.url ||
+      entry.uri ||
+      entry.link ||
+      entry.signedUrl ||
+      entry.dataUrl ||
+      entry.fileData ||
+      entry.storagePath ||
+      entry.storageKey ||
+      entry.assetId ||
+      entry.cellFormula;
+    if (candidateRef && isAttachmentPresent(candidateRef)) {
+      return true;
+    }
+    if (isAttachmentPresent(entry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface ConsolidatedDocResolutionItem {
+  slotKey: CanonicalDocSlotKey;
+  docType: CanonicalDocumentType;
+  rawValue: any;
+  present: boolean;
+  verified: boolean;
+  rejected: boolean;
+  hasExemption: boolean;
+  applicable: boolean;
+}
+
+export interface ConsolidatedDocumentsResult {
+  isEducationApplicable: boolean;
+  isEnrolled: boolean;
+  isSchoolDocsApplicable: boolean;
+  docs: Record<CanonicalDocSlotKey, ConsolidatedDocResolutionItem>;
+}
+
+/**
+ * Single shared helper for missing/present document detection across Record View,
+ * Evaluation Linelist + `(i)` popover, Readiness/Summary counts, State Portal,
+ * Field Worker list, and ChildApprovalDrawer.
+ */
+export function resolveConsolidatedDocuments(rawIt: any): ConsolidatedDocumentsResult {
+  const it =
+    rawIt && typeof rawIt === 'object' && rawIt.payload && typeof rawIt.payload === 'object'
+      ? { ...rawIt.payload, ...rawIt, payload: rawIt.payload }
+      : rawIt || {};
+
+  const schoolType = String(
+    it['53\nSchool Type'] ||
+      it['53\\nSchool Type'] ||
+      it['school type'] ||
+      (typeof it.educationStatus === 'object' ? it.educationStatus?.schoolType : '') ||
+      it.education?.schoolType ||
+      it.school_type ||
+      it.schoolType ||
+      'Government school'
+  );
+
+  const incomingCategories = it.supportCategories ?? it.categories;
+  const isCategoryAware = Array.isArray(incomingCategories) && incomingCategories.length > 0;
+  const isEducationApplicable = !isCategoryAware || incomingCategories.includes('education');
+  const isEnrolled = isChildEnrolledInSchool(it, schoolType);
+  const isSchoolDocsApplicable = isEducationApplicable && isEnrolled;
+
+  const firstPresentRef = (candidates: any[]): any => {
+    for (const c of candidates) {
+      if (isAttachmentPresent(c)) return c;
+    }
+    return candidates.find((c) => c !== undefined && c !== null && c !== '') ?? '';
+  };
+
+  const passbookRaw = firstPresentRef([
+    it['25\nPassbook Front Page Link'],
+    it['25\\nPassbook Front Page Link'],
+    it['Passbook Front Page Link'],
+    it['passbook front page link'],
+    it.passbookPhotoUrl,
+    it.passbook_photo_url,
+    it.passbookLink,
+    it.bankingAndKyc?.passbookPhotoUrl,
+    it.bankDetails?.passbookPhotoUrl,
+    it.bankDetails?.passbookPhotoCaptured,
+    it.raw_payload?.bankingAndKyc?.passbookPhotoUrl,
+  ]);
+
+  const aadhaarRaw = firstPresentRef([
+    it['26\nAadhaar Card Link'],
+    it['26\\nAadhaar Card Link'],
+    it['Aadhaar Card Link'],
+    it['aadhaar card link'],
+    it.aadhaarCardPhotoUrl,
+    it.aadhaar_card_photo_url,
+    it.aadhaarPhotoUrl,
+    it.aadhaarLink,
+    it.bankingAndKyc?.aadhaarCardPhotoUrl,
+    it.raw_payload?.bankingAndKyc?.aadhaarCardPhotoUrl,
+  ]);
+
+  const photoRaw = firstPresentRef([
+    it['27\nPassport Size Photo Link'],
+    it['27\\nPassport Size Photo Link'],
+    it['Passport Size Photo Link'],
+    it['passport size photo link'],
+    it.childPhotoUrl,
+    it.child_photo_url,
+    it.childPhotoLink,
+    it.bankingAndKyc?.childPhotoUrl,
+    it.raw_payload?.bankingAndKyc?.childPhotoUrl,
+  ]);
+
+  const sigRaw = firstPresentRef([
+    it['6\nSignature /\nThumb Impression'],
+    it['6\\nSignature /\\nThumb Impression'],
+    it['Signature /\nThumb Impression'],
+    it['72\nSignature Link'],
+    it['72\\nSignature Link'],
+    it['Signature Link'],
+    it.signatureDataUrl,
+    it.signature_data_url,
+    it.signatureUrl,
+    it.consentSignatureUrl,
+    it.signature_url,
+    it.signatureLink,
+    it.signaturePhotoUrl,
+    it.caregiverConsent?.signatureDataUrl,
+    it.caregiverConsent?.signatureUrl,
+    it.caregiverConsent?.signatureAssetId,
+    it.consent?.signatureDataUrl,
+    it.consent?.signatureUrl,
+    it.consent?.caregiverSignature,
+    it.raw_payload?.caregiverConsent?.signatureDataUrl,
+    it.raw_payload?.consent?.caregiverSignature,
+  ]);
+
+  const feeRaw = firstPresentRef([
+    it['64\nSchool Fee Receipt Link'],
+    it['64\\nSchool Fee Receipt Link'],
+    it['School Fee Receipt Link'],
+    it['school fee receipt link'],
+    it.feeReceiptPhotoUrl,
+    it.fee_receipt_photo_url,
+    it.feeReceiptUrl,
+    it.feeReceiptLink,
+    it.educationExpenses?.feeReceiptPhotoUrl,
+    it.education?.feeReceiptPhotoUrl,
+    it.raw_payload?.educationExpenses?.feeReceiptPhotoUrl,
+  ]);
+
+  const marksheetRaw = firstPresentRef([
+    it['65\nMarksheet Photo Link'],
+    it['65\\nMarksheet Photo Link'],
+    it['Marksheet Photo Link'],
+    it['marksheet photo link'],
+    it.marksheetPhotoUrl,
+    it.marksheet_photo_url,
+    it.marksheetPhotoLink,
+    it.previousYearMarksheetPhotoUrl,
+    it.previous_year_marksheet_photo_url,
+    it.previousYearMarksheetUrl,
+    it.educationExpenses?.marksheetPhotoUrl,
+    it.educationExpenses?.previousYearMarksheetPhotoUrl,
+    it.education?.marksheetPhotoUrl,
+    it.raw_payload?.educationExpenses?.marksheetPhotoUrl,
+    it.raw_payload?.educationExpenses?.previousYearMarksheetPhotoUrl,
+  ]);
+
+  // Only UPLOADED signatureStatus implies uploaded without URL; bare CAPTURED_LOCAL without ref is rejected
+  const isSigStatusUploaded = it.caregiverConsent?.signatureStatus === 'UPLOADED';
+
+  const hasConcreteArtifact = (slotKey: CanonicalDocSlotKey, rawVal: any): boolean =>
+    isAttachmentPresent(rawVal) || hasAttachmentEntryForDoc(it, slotKey);
+
+  const passbookArtifact = hasConcreteArtifact('passbookPhoto', passbookRaw);
+  const aadhaarArtifact = hasConcreteArtifact('aadhaarCardPhoto', aadhaarRaw);
+  const photoArtifact = hasConcreteArtifact('childPhoto', photoRaw);
+  const sigArtifact = hasConcreteArtifact('caregiverSignature', sigRaw);
+  const feeArtifact = hasConcreteArtifact('feeReceiptPhoto', feeRaw);
+  const marksheetArtifact = hasConcreteArtifact('marksheetPhoto', marksheetRaw);
+
+  let passbookPresent = passbookArtifact || it.hasPassbook === true;
+  let aadhaarPresent = aadhaarArtifact || it.hasAadhaar === true;
+  let photoPresent = photoArtifact || it.hasChildPhoto === true;
+  let sigPresent = sigArtifact || it.hasSignature === true || isSigStatusUploaded;
+  // Concrete uploaded fee receipts or marksheets always surface even if school_enrolled is false (e.g. Completed schooling)
+  let feeReceiptPresent = feeArtifact || (isSchoolDocsApplicable && it.hasFeeReceipt === true);
+  let marksheetPresent = marksheetArtifact || (isSchoolDocsApplicable && it.hasMarksheet === true);
+
+  if (it.documentStatus && typeof it.documentStatus.isComplete === 'boolean') {
+    const ds = it.documentStatus;
+    if (ds.isComplete) {
+      passbookPresent = true;
+      aadhaarPresent = true;
+      photoPresent = true;
+      sigPresent = true;
+      if (isSchoolDocsApplicable) {
+        feeReceiptPresent = true;
+        marksheetPresent = true;
+      }
+    } else {
+      if (Array.isArray(ds.uploadedDocs)) {
+        if (ds.uploadedDocs.some((d: string) => d.includes('Passbook'))) passbookPresent = true;
+        if (ds.uploadedDocs.some((d: string) => d.includes('Aadhaar'))) aadhaarPresent = true;
+        if (ds.uploadedDocs.some((d: string) => d.includes('Photo'))) photoPresent = true;
+        if (ds.uploadedDocs.some((d: string) => d.includes('Signature'))) sigPresent = true;
+        if (ds.uploadedDocs.some((d: string) => d.includes('Fee Receipt'))) feeReceiptPresent = true;
+        if (ds.uploadedDocs.some((d: string) => d.includes('Marksheet'))) marksheetPresent = true;
+      }
+      if (Array.isArray(ds.pendingDocs)) {
+        if (!passbookArtifact && it.hasPassbook !== true && ds.pendingDocs.some((d: string) => d.includes('Passbook'))) passbookPresent = false;
+        if (!aadhaarArtifact && it.hasAadhaar !== true && ds.pendingDocs.some((d: string) => d.includes('Aadhaar'))) aadhaarPresent = false;
+        if (!photoArtifact && it.hasChildPhoto !== true && ds.pendingDocs.some((d: string) => d.includes('Photo'))) photoPresent = false;
+        if (!sigArtifact && it.hasSignature !== true && ds.pendingDocs.some((d: string) => d.includes('Signature'))) sigPresent = false;
+        if (!feeArtifact && it.hasFeeReceipt !== true && ds.pendingDocs.some((d: string) => d.includes('Fee Receipt'))) feeReceiptPresent = false;
+        if (!marksheetArtifact && it.hasMarksheet !== true && ds.pendingDocs.some((d: string) => d.includes('Marksheet'))) marksheetPresent = false;
+      }
+    }
+  }
+
+  const verifiedList: string[] = Array.isArray(it.documentStatus?.verifiedDocs) ? it.documentStatus.verifiedDocs : [];
+  const exemptionsApproved: string[] = Array.isArray(it.documentExemptionsApproved) ? it.documentExemptionsApproved : [];
+  const exemptionsRejected: string[] = Array.isArray(it.documentExemptionsRejected) ? it.documentExemptionsRejected : [];
+  const rejectedList: string[] = Array.isArray(it.documentStatus?.rejectedDocs) ? it.documentStatus.rejectedDocs : [];
+
+  const isPassbookVerified = Boolean(
+    it.isPassbookVerified || it.passbookVerified || it.documentVerification?.passbookVerified || verifiedList.includes('Passbook')
+  );
+  const isAadhaarVerified = Boolean(
+    it.isAadhaarVerified || it.aadhaarVerified || it.documentVerification?.aadhaarVerified || verifiedList.includes('Aadhaar')
+  );
+  const isPhotoVerified = Boolean(
+    it.isPhotoVerified || it.photoVerified || it.documentVerification?.photoVerified || verifiedList.includes('Photo')
+  );
+  const isSignatureVerified = Boolean(
+    it.isSignatureVerified || it.signatureVerified || it.documentVerification?.signatureVerified || verifiedList.includes('Signature')
+  );
+  const isFeeReceiptVerified = Boolean(
+    it.isFeeReceiptVerified || it.feeReceiptVerified || it.documentVerification?.feeReceiptVerified || verifiedList.includes('Fee Receipt')
+  );
+  const isMarksheetVerified = Boolean(
+    it.isMarksheetVerified || it.marksheetVerified || it.documentVerification?.marksheetVerified || verifiedList.includes('Marksheet')
+  );
+
+  const hasAadhaarExemption =
+    Boolean(
+      it.aadhaarNotAvailable ||
+        it.aadhaarCardNotAvailable ||
+        it.bankingAndKyc?.aadhaarNotAvailable ||
+        it.bankingAndKyc?.aadhaarCardNotAvailable ||
+        it.documentExemptions?.aadhaar ||
+        it.documentExemptions?.aadhaarCard
+    ) &&
+    String(
+      it.aadhaarNotAvailableReason ||
+        it.aadhaarCardNotAvailableReason ||
+        it.bankingAndKyc?.aadhaarNotAvailableReason ||
+        it.bankingAndKyc?.aadhaarCardNotAvailableReason ||
+        it.documentExemptionReasons?.aadhaar ||
+        it.documentExemptionReasons?.aadhaarCard ||
+        ''
+    ).trim().length >= 2;
+
+  const hasPhotoExemption =
+    Boolean(
+      it.photoNotAvailable ||
+        it.childPhotoNotAvailable ||
+        it.bankingAndKyc?.photoNotAvailable ||
+        it.bankingAndKyc?.childPhotoNotAvailable ||
+        it.documentExemptions?.childPhoto ||
+        it.documentExemptions?.photo
+    ) &&
+    String(
+      it.photoNotAvailableReason ||
+        it.childPhotoNotAvailableReason ||
+        it.bankingAndKyc?.photoNotAvailableReason ||
+        it.bankingAndKyc?.childPhotoNotAvailableReason ||
+        it.documentExemptionReasons?.childPhoto ||
+        it.documentExemptionReasons?.photo ||
+        ''
+    ).trim().length >= 2;
+
+  const hasFeeReceiptExemption =
+    Boolean(
+      it.feeReceiptNotAvailable ||
+        it.educationExpenses?.feeReceiptNotAvailable ||
+        it.educationExpenses?.notAvailable ||
+        it.documentExemptions?.feeReceipt
+    ) &&
+    String(
+      it.feeReceiptNotAvailableReason ||
+        it.educationExpenses?.feeReceiptNotAvailableReason ||
+        it.educationExpenses?.notAvailableReason ||
+        it.documentExemptionReasons?.feeReceipt ||
+        ''
+    ).trim().length >= 2;
+
+  const hasMarksheetExemption =
+    Boolean(
+      it.marksheetNotAvailable ||
+        it.educationExpenses?.marksheetNotAvailable ||
+        it.educationExpenses?.notAvailable ||
+        it.documentExemptions?.marksheet
+    ) &&
+    String(
+      it.marksheetNotAvailableReason ||
+        it.educationExpenses?.marksheetNotAvailableReason ||
+        it.educationExpenses?.notAvailableReason ||
+        it.documentExemptionReasons?.marksheet ||
+        ''
+    ).trim().length >= 2;
+
+  return {
+    isEducationApplicable,
+    isEnrolled,
+    isSchoolDocsApplicable,
+    docs: {
+      passbookPhoto: {
+        slotKey: 'passbookPhoto',
+        docType: 'Bank Passbook Front Page',
+        rawValue: passbookRaw,
+        present: passbookPresent,
+        verified: isPassbookVerified,
+        rejected: false,
+        hasExemption: false,
+        applicable: true,
+      },
+      aadhaarCardPhoto: {
+        slotKey: 'aadhaarCardPhoto',
+        docType: 'Aadhaar Card',
+        rawValue: aadhaarRaw,
+        present: aadhaarPresent,
+        verified: Boolean(
+          isAadhaarVerified ||
+            (hasAadhaarExemption &&
+              Boolean(
+                it.aadhaarExceptionApproved ||
+                  it.aadhaarCardExceptionApproved ||
+                  it.documentVerification?.aadhaarApproved ||
+                  exemptionsApproved.includes('Aadhaar')
+              ))
+        ),
+        rejected: Boolean(it.aadhaarExceptionRejected || it.documentVerification?.aadhaarRejected || exemptionsRejected.includes('Aadhaar') || rejectedList.includes('Aadhaar')),
+        hasExemption: hasAadhaarExemption,
+        applicable: true,
+      },
+      childPhoto: {
+        slotKey: 'childPhoto',
+        docType: 'Passport Size Photo',
+        rawValue: photoRaw,
+        present: photoPresent,
+        verified: Boolean(
+          isPhotoVerified ||
+            (hasPhotoExemption &&
+              Boolean(
+                it.photoExceptionApproved ||
+                  it.childPhotoExceptionApproved ||
+                  it.documentVerification?.photoApproved ||
+                  exemptionsApproved.includes('Photo')
+              ))
+        ),
+        rejected: Boolean(it.photoExceptionRejected || it.childPhotoExceptionRejected || it.documentVerification?.photoRejected || exemptionsRejected.includes('Photo') || rejectedList.includes('Photo')),
+        hasExemption: hasPhotoExemption,
+        applicable: true,
+      },
+      caregiverSignature: {
+        slotKey: 'caregiverSignature',
+        docType: 'Caregiver Signature',
+        rawValue: sigRaw,
+        present: sigPresent,
+        verified: isSignatureVerified,
+        rejected: false,
+        hasExemption: false,
+        applicable: true,
+      },
+      feeReceiptPhoto: {
+        slotKey: 'feeReceiptPhoto',
+        docType: 'School Fee Receipt',
+        rawValue: feeRaw,
+        present: feeReceiptPresent,
+        verified: Boolean(
+          isFeeReceiptVerified ||
+            (hasFeeReceiptExemption &&
+              Boolean(
+                it.feeReceiptExceptionApproved ||
+                  it.documentVerification?.feeReceiptApproved ||
+                  exemptionsApproved.includes('Fee Receipt')
+              ))
+        ),
+        rejected: Boolean(it.feeReceiptExceptionRejected || it.documentVerification?.feeReceiptRejected || exemptionsRejected.includes('Fee Receipt') || rejectedList.includes('Fee Receipt')),
+        hasExemption: hasFeeReceiptExemption,
+        applicable: isSchoolDocsApplicable || feeReceiptPresent,
+      },
+      marksheetPhoto: {
+        slotKey: 'marksheetPhoto',
+        docType: 'Academic Marksheet',
+        rawValue: marksheetRaw,
+        present: marksheetPresent,
+        verified: Boolean(
+          isMarksheetVerified ||
+            (hasMarksheetExemption &&
+              Boolean(
+                it.marksheetExceptionApproved ||
+                  it.documentVerification?.marksheetApproved ||
+                  exemptionsApproved.includes('Marksheet')
+              ))
+        ),
+        rejected: Boolean(it.marksheetExceptionRejected || it.documentVerification?.marksheetRejected || exemptionsRejected.includes('Marksheet') || rejectedList.includes('Marksheet')),
+        hasExemption: hasMarksheetExemption,
+        applicable: isSchoolDocsApplicable || marksheetPresent,
+      },
+    },
+  };
+}
+
 /**
  * Pure typed function to derive canonical readiness and verification for any assessment record.
  */
@@ -384,180 +930,23 @@ export function deriveBeneficiaryReadiness(rawIt: any): CanonicalRecordReadiness
     'Beneficiary Child'
   );
 
-  const schoolType = String(
-    it['53\nSchool Type'] ||
-    it['school type'] ||
-    it.educationStatus?.schoolType ||
-    it.education?.schoolType ||
-    it.school_type ||
-    it.schoolType ||
-    'Government school'
-  );
-
-  const incomingCategories = it.supportCategories ?? it.categories;
-  const isCategoryAware = Array.isArray(incomingCategories) && incomingCategories.length > 0;
-  const isEducationApplicable = !isCategoryAware || incomingCategories.includes('education');
-  const isEnrolled = isChildEnrolledInSchool(it, schoolType);
+  const consolidated = resolveConsolidatedDocuments(it);
+  const { isEnrolled, isSchoolDocsApplicable, docs } = consolidated;
   const isOutOfSchool = !isEnrolled;
-  const isSchoolDocsApplicable = isEducationApplicable && isEnrolled;
 
-  // 1. Passbook Front Page
-  const passbookVal =
-    it['25\nPassbook Front Page Link'] ||
-    it['25\\nPassbook Front Page Link'] ||
-    it['Passbook Front Page Link'] ||
-    it['passbook front page link'] ||
-    it.passbookPhotoUrl ||
-    it.passbook_photo_url ||
-    it.bankingAndKyc?.passbookPhotoUrl ||
-    it.bankDetails?.passbookPhotoCaptured ||
-    it.raw_payload?.bankingAndKyc?.passbookPhotoUrl;
-  let passbookPresent = isAttachmentPresent(passbookVal, it.hasPassbook);
+  const passbookPresent = docs.passbookPhoto.present;
+  const aadhaarPresent = docs.aadhaarCardPhoto.present;
+  const photoPresent = docs.childPhoto.present;
+  const sigPresent = docs.caregiverSignature.present;
+  const feeReceiptPresent = docs.feeReceiptPhoto.present;
+  const marksheetPresent = docs.marksheetPhoto.present;
 
-  // 2. Aadhaar Card
-  const aadhaarVal =
-    it['26\nAadhaar Card Link'] ||
-    it['26\\nAadhaar Card Link'] ||
-    it['Aadhaar Card Link'] ||
-    it['aadhaar card link'] ||
-    it.aadhaarCardPhotoUrl ||
-    it.aadhaar_card_photo_url ||
-    it.bankingAndKyc?.aadhaarCardPhotoUrl ||
-    it.raw_payload?.bankingAndKyc?.aadhaarCardPhotoUrl;
-  let aadhaarPresent = isAttachmentPresent(aadhaarVal, it.hasAadhaar);
-
-  // 3. Child Photo
-  const photoVal =
-    it['27\nPassport Size Photo Link'] ||
-    it['27\\nPassport Size Photo Link'] ||
-    it['Passport Size Photo Link'] ||
-    it['passport size photo link'] ||
-    it.childPhotoUrl ||
-    it.child_photo_url ||
-    it.bankingAndKyc?.childPhotoUrl ||
-    it.raw_payload?.bankingAndKyc?.childPhotoUrl;
-  let photoPresent = isAttachmentPresent(photoVal, it.hasChildPhoto);
-
-  // 4. Caregiver Signature
-  const sigVal =
-    it['6\nSignature /\nThumb Impression'] ||
-    it['6\\nSignature /\\nThumb Impression'] ||
-    it['Signature /\nThumb Impression'] ||
-    it['72\nSignature Link'] ||
-    it['72\\nSignature Link'] ||
-    it['Signature Link'] ||
-    it.signatureDataUrl ||
-    it.signature_data_url ||
-    it.signatureUrl ||
-    it.consentSignatureUrl ||
-    it.signature_url ||
-    it.caregiverConsent?.signatureDataUrl ||
-    it.caregiverConsent?.signatureUrl ||
-    it.caregiverConsent?.signatureAssetId ||
-    it.consent?.signatureDataUrl ||
-    it.consent?.signatureUrl ||
-    it.consent?.caregiverSignature ||
-    it.raw_payload?.consent?.caregiverSignature;
-  const isSigStatusUploaded =
-    it.caregiverConsent?.signatureStatus === 'UPLOADED' ||
-    Boolean(
-      it.caregiverConsent?.signatureAssetId &&
-        it.caregiverConsent?.signatureStatus === 'CAPTURED_LOCAL'
-    );
-  let sigPresent = isAttachmentPresent(sigVal, it.hasSignature ?? (isSigStatusUploaded ? true : undefined));
-
-  // 5. School Fee Receipt (Applicable only if education is applicable and child is enrolled in school)
-  const feeVal =
-    it['64\nSchool Fee Receipt Link'] ||
-    it['64\\nSchool Fee Receipt Link'] ||
-    it['School Fee Receipt Link'] ||
-    it['school fee receipt link'] ||
-    it.feeReceiptPhotoUrl ||
-    it.fee_receipt_photo_url ||
-    it.educationExpenses?.feeReceiptPhotoUrl ||
-    it.raw_payload?.educationExpenses?.feeReceiptPhotoUrl;
-  let feeReceiptPresent = isSchoolDocsApplicable ? isAttachmentPresent(feeVal, it.hasFeeReceipt) : false;
-
-  // 6. Marksheet (Applicable only if education is applicable and child is enrolled in school)
-  const marksheetVal =
-    it['65\nMarksheet Photo Link'] ||
-    it['65\\nMarksheet Photo Link'] ||
-    it['Marksheet Photo Link'] ||
-    it['marksheet photo link'] ||
-    it.marksheetPhotoUrl ||
-    it.marksheet_photo_url ||
-    it.educationExpenses?.marksheetPhotoUrl ||
-    it.raw_payload?.educationExpenses?.marksheetPhotoUrl;
-  let marksheetPresent = isSchoolDocsApplicable ? isAttachmentPresent(marksheetVal, it.hasMarksheet) : false;
-
-  // Fallback to pre-existing documentStatus for mock rows or pre-parsed SupervisorBeneficiaryRows
-  if (it.documentStatus && typeof it.documentStatus.isComplete === 'boolean') {
-    const ds = it.documentStatus;
-    if (ds.isComplete) {
-      passbookPresent = true;
-      aadhaarPresent = true;
-      photoPresent = true;
-      sigPresent = true;
-      if (isSchoolDocsApplicable) {
-        feeReceiptPresent = true;
-        marksheetPresent = true;
-      }
-    } else {
-      if (Array.isArray(ds.uploadedDocs)) {
-        if (ds.uploadedDocs.some((d: string) => d.includes('Passbook'))) passbookPresent = true;
-        if (ds.uploadedDocs.some((d: string) => d.includes('Aadhaar'))) aadhaarPresent = true;
-        if (ds.uploadedDocs.some((d: string) => d.includes('Photo'))) photoPresent = true;
-        if (ds.uploadedDocs.some((d: string) => d.includes('Signature'))) sigPresent = true;
-        if (isSchoolDocsApplicable && ds.uploadedDocs.some((d: string) => d.includes('Fee Receipt'))) feeReceiptPresent = true;
-        if (isSchoolDocsApplicable && ds.uploadedDocs.some((d: string) => d.includes('Marksheet'))) marksheetPresent = true;
-      }
-      if (Array.isArray(ds.pendingDocs)) {
-        if (ds.pendingDocs.some((d: string) => d.includes('Passbook'))) passbookPresent = false;
-        if (ds.pendingDocs.some((d: string) => d.includes('Aadhaar'))) aadhaarPresent = false;
-        if (ds.pendingDocs.some((d: string) => d.includes('Photo'))) photoPresent = false;
-        if (ds.pendingDocs.some((d: string) => d.includes('Signature'))) sigPresent = false;
-        if (ds.pendingDocs.some((d: string) => d.includes('Fee Receipt'))) feeReceiptPresent = false;
-        if (ds.pendingDocs.some((d: string) => d.includes('Marksheet'))) marksheetPresent = false;
-      }
-    }
-  }
-
-  const isPassbookVerified = Boolean(
-    it.isPassbookVerified ||
-    it.passbookVerified ||
-    it.documentVerification?.passbookVerified ||
-    it.documentStatus?.verifiedDocs?.includes('Passbook')
-  );
-  const isAadhaarVerified = Boolean(
-    it.isAadhaarVerified ||
-    it.aadhaarVerified ||
-    it.documentVerification?.aadhaarVerified ||
-    it.documentStatus?.verifiedDocs?.includes('Aadhaar')
-  );
-  const isPhotoVerified = Boolean(
-    it.isPhotoVerified ||
-    it.photoVerified ||
-    it.documentVerification?.photoVerified ||
-    it.documentStatus?.verifiedDocs?.includes('Photo')
-  );
-  const isSignatureVerified = Boolean(
-    it.isSignatureVerified ||
-    it.signatureVerified ||
-    it.documentVerification?.signatureVerified ||
-    it.documentStatus?.verifiedDocs?.includes('Signature')
-  );
-  const isFeeReceiptVerified = Boolean(
-    it.isFeeReceiptVerified ||
-    it.feeReceiptVerified ||
-    it.documentVerification?.feeReceiptVerified ||
-    it.documentStatus?.verifiedDocs?.includes('Fee Receipt')
-  );
-  const isMarksheetVerified = Boolean(
-    it.isMarksheetVerified ||
-    it.marksheetVerified ||
-    it.documentVerification?.marksheetVerified ||
-    it.documentStatus?.verifiedDocs?.includes('Marksheet')
-  );
+  const isPassbookVerified = docs.passbookPhoto.verified;
+  const isAadhaarVerified = docs.aadhaarCardPhoto.verified;
+  const isPhotoVerified = docs.childPhoto.verified;
+  const isSignatureVerified = docs.caregiverSignature.verified;
+  const isFeeReceiptVerified = docs.feeReceiptPhoto.verified;
+  const isMarksheetVerified = docs.marksheetPhoto.verified;
 
   // Assemble document details without exposing raw references, signed tokens, or object keys
   const docDetails: Record<CanonicalDocumentType, DocumentVerificationDetail> = {
@@ -603,23 +992,35 @@ export function deriveBeneficiaryReadiness(rawIt: any): CanonicalRecordReadiness
     },
     'School Fee Receipt': {
       docType: 'School Fee Receipt',
-      required: isSchoolDocsApplicable,
-      state: !isSchoolDocsApplicable ? 'not_applicable' : !feeReceiptPresent ? 'missing' : isFeeReceiptVerified ? 'verified' : 'uploaded',
+      required: docs.feeReceiptPhoto.applicable,
+      state: feeReceiptPresent
+        ? isFeeReceiptVerified
+          ? 'verified'
+          : 'uploaded'
+        : !isSchoolDocsApplicable
+        ? 'not_applicable'
+        : 'missing',
       label: 'School Fee Receipt',
       isMissing: isSchoolDocsApplicable && !feeReceiptPresent,
       isPresent: feeReceiptPresent,
       isVerified: isFeeReceiptVerified,
-      isNotApplicable: !isSchoolDocsApplicable,
+      isNotApplicable: !isSchoolDocsApplicable && !feeReceiptPresent,
     },
     'Academic Marksheet': {
       docType: 'Academic Marksheet',
-      required: isSchoolDocsApplicable,
-      state: !isSchoolDocsApplicable ? 'not_applicable' : !marksheetPresent ? 'missing' : isMarksheetVerified ? 'verified' : 'uploaded',
+      required: docs.marksheetPhoto.applicable,
+      state: marksheetPresent
+        ? isMarksheetVerified
+          ? 'verified'
+          : 'uploaded'
+        : !isSchoolDocsApplicable
+        ? 'not_applicable'
+        : 'missing',
       label: 'Academic Marksheet / Certificate',
       isMissing: isSchoolDocsApplicable && !marksheetPresent,
       isPresent: marksheetPresent,
       isVerified: isMarksheetVerified,
-      isNotApplicable: !isSchoolDocsApplicable,
+      isNotApplicable: !isSchoolDocsApplicable && !marksheetPresent,
     },
   };
 

@@ -93,7 +93,8 @@ export function CompactMasthead({ pendingSyncCount, submittedCount }: CompactMas
   const isFocusWithinRef = useRef(false);
   const [isDisintegrated, setIsDisintegrated] = useState(false);
 
-  const autoHideActive = Boolean(isEvalRole || user?.isVerified);
+  // Keep masthead pinned on Home/Workspace ('/' and '/app') so Heart Lock & hero controls never shift vertically after 5s
+  const autoHideActive = Boolean(!isFormsActive && (isEvalRole || user?.isVerified));
   const [isHeaderVisible, setIsHeaderVisible] = useState(true);
 
   const clearHideTimer = () => {

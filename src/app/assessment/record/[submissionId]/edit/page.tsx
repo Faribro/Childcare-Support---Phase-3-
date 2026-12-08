@@ -23,7 +23,10 @@ import { waitForSubmissionOutcome } from '@/features/submission/submissionEvents
 import { isValidUuidV4, generateUuidV4, hasVerifiableConsent, normalizeCaregiverConsent } from '@/features/submission/submissionTypes';
 import { normalizeSubmissionPayload } from '@/features/submission/submissionMapper';
 import { broadcastRealtimeUpdate } from '@/hooks/useSmartRealtimeRefresh';
+import { deriveApprovalState } from '@/lib/shared/submissionStages';
+import { notifySubmissionStatusChanged } from '@/lib/client/submissionSyncChannel';
 import { invalidatePortalCache } from '@/lib/portal/portalWarmCache';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { getAllDrafts } from '@/lib/db/draftRepository';
 import { getCaregiverSignatureBlob, saveCaregiverSignatureBlob } from '@/lib/db/dexieDb';
 import { completeSubmissionSchema } from '@/lib/validations/submissionSchema';
@@ -243,7 +246,17 @@ export default function EditRecordPage() {
           feeReceiptPhoto: 'feeReceiptPhotoUrl',
           marksheetPhoto: 'marksheetPhotoUrl',
         };
+        const flagMap: Record<string, string> = {
+          passbookPhoto: 'hasPassbook',
+          aadhaarCardPhoto: 'hasAadhaar',
+          childPhoto: 'hasChildPhoto',
+          feeReceiptPhoto: 'hasFeeReceipt',
+          marksheetPhoto: 'hasMarksheet',
+          caregiverSignature: 'hasSignature',
+        };
         const fieldKey = fieldMap[docType];
+        const flagKey = flagMap[docType];
+        const nextResolvedAssetUrl = data.assetUrl || newDataUrl;
         if (fieldKey) {
           setFormData((prev) => ({ ...prev, [fieldKey]: newDataUrl }));
           setOriginalSnapshot((prev) => (prev ? { ...prev, [fieldKey]: newDataUrl } : prev));
@@ -251,11 +264,24 @@ export default function EditRecordPage() {
 
         setFullOriginalRecord((prev: any) => {
           if (!prev) return prev;
+          const prevAttachments = Array.isArray(prev.attachments) ? prev.attachments : [];
+          const filteredAttachments = prevAttachments.filter(
+            (att: any) => String(att?.canonicalDocType || att?.docType || '') !== docType
+          );
+          const nextAttachment = {
+            canonicalDocType: docType,
+            docType,
+            url: nextResolvedAssetUrl,
+            uploadedAt: new Date().toISOString(),
+            status: 'UPLOADED',
+          };
           return {
             ...prev,
             version: newRev,
             revision: newRev,
-            ...(fieldKey ? { [fieldKey]: data.assetUrl || newDataUrl } : {}),
+            ...(fieldKey ? { [fieldKey]: nextResolvedAssetUrl } : {}),
+            ...(flagKey ? { [flagKey]: true } : {}),
+            attachments: [...filteredAttachments, nextAttachment],
           };
         });
 
@@ -264,7 +290,10 @@ export default function EditRecordPage() {
           [submissionId, targetId, fullOriginalRecord?.uuid, fullOriginalRecord?.clientSubmissionId, fullOriginalRecord?.uniqueId],
           isValidUuidV4(targetId) ? targetId : confirmedRemoteSubmissionId,
           newRev,
-          fieldKey ? { [fieldKey]: data.assetUrl || newDataUrl } : undefined
+          {
+            ...(fieldKey ? { [fieldKey]: nextResolvedAssetUrl } : {}),
+            ...(flagKey ? { [flagKey]: true } : {}),
+          }
         );
         invalidatePortalCache('all');
         broadcastRealtimeUpdate('child_nutrition:record_synced');
@@ -1183,6 +1212,11 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
 
   const vlCategory = vlPolicyResult.vlCategory;
 
+  const isRecordApproved = useMemo(
+    () => deriveApprovalState(fullOriginalRecord) === 'approved',
+    [fullOriginalRecord]
+  );
+
   const regimenUIConfig = useMemo(() => {
     return getRegimenUIConfig(formData.artStatus, formData.currentlyOnArt);
   }, [formData.artStatus, formData.currentlyOnArt]);
@@ -1252,6 +1286,7 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
 
   const handleSaveRevision = async (e: React.FormEvent) => {
     e.preventDefault();
+    cosmicSound.primeFromGesture();
     const missingErrors: FormValidationError[] = [];
 
     if (!formData.caregiverName || formData.caregiverName.trim().length < 2) {
@@ -1759,18 +1794,26 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
       const refId = formData.artNumber || submissionId;
       const targetClientId = confirmedRemoteId ? submissionId : (queuePayload?.clientSubmissionId || submissionId);
 
-      // ── DURABLE LOCAL PERSISTENCE & TRUTHFUL QUEUE STATUS ──
-      // Record revision is saved safely to IndexedDB.
+      // ── STRICT SERVER-CONFIRMATION GATE ──
+      // Only route with server-confirmed revision status after HTTP 200 acknowledgement;
+      // offline or timed-out saves remain quiet local_saved / offline without celebratory audio.
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        await Promise.race([
-          processQueue('form_update').catch(() => {/* background errors handled by worker */}),
-          new Promise<void>((resolve) => setTimeout(resolve, 8000)),
-        ]);
+        const outcomePromise = waitForSubmissionOutcome(targetClientId, { timeoutMs: 8000 });
+        await processQueue('form_update').catch(() => {/* background errors handled by worker */});
+        const outcome = await outcomePromise;
         invalidatePortalCache('all');
         broadcastRealtimeUpdate('child_nutrition:record_synced');
-        router.push(`/assessment/sync?status=local_saved&ref=${encodeURIComponent(refId)}`);
+        if (outcome.status === 'success') {
+          router.push(`/assessment/sync?status=revision_saved&submitted=true&ref=${encodeURIComponent(refId)}`);
+        } else if (outcome.status === 'failed') {
+          const errDetail = outcome.payload?.message || 'Unable to save revision on the central server.';
+          setFormError(errDetail);
+          setSaveSuccess(false);
+        } else {
+          router.push(`/assessment/sync?status=local_saved&submitted=true&ref=${encodeURIComponent(refId)}`);
+        }
       } else {
-        router.push(`/assessment/sync?status=offline&ref=${encodeURIComponent(refId)}`);
+        router.push(`/assessment/sync?status=offline&submitted=true&ref=${encodeURIComponent(refId)}`);
       }
     } catch (err: any) {
       alert('Error updating record: ' + (err.message || 'Unknown network error'));
@@ -1854,6 +1897,8 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
               setIsBankModalOpen(false);
               setCurrentVersion((v) => v + 1);
               setBankSavedBanner('Bank details and passbook document updated on server.');
+              notifySubmissionStatusChanged('bank_details_saved');
+              broadcastRealtimeUpdate('child_nutrition:record_synced');
             }}
           />
         )}
@@ -2484,77 +2529,118 @@ const [amendmentReason, setAmendmentReason] = useState<string>('');
                 </div>
                 <div>
                   <h2 className="line-1 anim-typewriter text-sm sm:text-base font-bold text-slate-900">
-                    Banking &amp; KYC Documents
+                    {isRecordApproved ? 'Banking & KYC Documents' : 'Identity & KYC Documents'}
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Beneficiary bank account details for direct benefit transfer and verification documents
+                    {isRecordApproved
+                      ? 'Beneficiary bank account details for direct benefit transfer and verification documents'
+                      : 'Child Aadhaar and passport photo verification. Bank details are collected after approval.'}
                   </p>
                 </div>
               </div>
               <div className="flex items-center text-xs font-semibold text-teal-700 bg-teal-50 px-2.5 py-1 rounded-full border border-teal-200 w-fit">
                 <CreditCard className="w-3.5 h-3.5 mr-1 text-teal-600" />
-                <span>DBT Verification</span>
+                <span>{isRecordApproved ? 'DBT Verification' : 'KYC Verification'}</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input
-                label="BANK ACCOUNT HOLDER NAME"
-                value={formData.bankAccountHolderName}
-                onChange={(e) => setFormData({ ...formData, bankAccountHolderName: e.target.value })}
-                helperText="Primary account holder name as printed in passbook"
-                placeholder="Name as printed in passbook"
-              />
-              <Input
-                label="BANK ACCOUNT NUMBER"
-                value={formData.bankAccountNumber}
-                onChange={(e) => setFormData({ ...formData, bankAccountNumber: e.target.value })}
-                
-                placeholder="e.g. 10023456789"
-              />
-              <Input
-                label="BANK IFSC CODE"
-                value={formData.bankIfscCode}
-                onChange={(e) => setFormData({ ...formData, bankIfscCode: e.target.value.toUpperCase() })}
-                
-                placeholder="e.g. SBIN0001234"
-              />
-              <Input
-                label="BANK LINKED MOBILE NUMBER"
-                value={formData.bankLinkedMobileNumber}
-                onChange={(e) => setFormData({ ...formData, bankLinkedMobileNumber: e.target.value })}
-                
-                placeholder="e.g. 9822012345"
-              />
-            </div>
+            {isRecordApproved ? (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="BANK ACCOUNT HOLDER NAME"
+                    value={formData.bankAccountHolderName}
+                    onChange={(e) => setFormData({ ...formData, bankAccountHolderName: e.target.value })}
+                    helperText="Primary account holder name as printed in passbook"
+                    placeholder="Name as printed in passbook"
+                  />
+                  <Input
+                    label="BANK ACCOUNT NUMBER"
+                    value={formData.bankAccountNumber}
+                    onChange={(e) => setFormData({ ...formData, bankAccountNumber: e.target.value })}
+                    
+                    placeholder="e.g. 10023456789"
+                  />
+                  <Input
+                    label="BANK IFSC CODE"
+                    value={formData.bankIfscCode}
+                    onChange={(e) => setFormData({ ...formData, bankIfscCode: e.target.value.toUpperCase() })}
+                    
+                    placeholder="e.g. SBIN0001234"
+                  />
+                  <Input
+                    label="BANK LINKED MOBILE NUMBER"
+                    value={formData.bankLinkedMobileNumber}
+                    onChange={(e) => setFormData({ ...formData, bankLinkedMobileNumber: e.target.value })}
+                    
+                    placeholder="e.g. 9822012345"
+                  />
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
-              <PhotoUpload
-                id="banking-passbookPhotoUrl"
-                error={errorsByField['banking-passbookPhotoUrl']?.message}
-                label="PASSBOOK FRONT PAGE PHOTO"
-                value={formData.passbookPhotoUrl}
-                onChange={(url?: string) => setFormData({ ...formData, passbookPhotoUrl: url || '' })}
-                onReplace={(newUrl: string) => handleReplaceDocument('passbookPhoto', newUrl, formData.passbookPhotoUrl)}
-              />
-              <PhotoUpload
-                id="banking-aadhaarCardPhotoUrl"
-                error={errorsByField['banking-aadhaarCardPhotoUrl']?.message}
-                label="AADHAAR CARD PHOTO"
-                value={formData.aadhaarCardPhotoUrl}
-                onChange={(url?: string) => setFormData({ ...formData, aadhaarCardPhotoUrl: url || '' })}
-                onReplace={(newUrl: string) => handleReplaceDocument('aadhaarCardPhoto', newUrl, formData.aadhaarCardPhotoUrl)}
-              />
-              <PhotoUpload
-                id="banking-childPhotoUrl"
-                error={errorsByField['banking-childPhotoUrl']?.message}
-                label="PASSPORT SIZE / BENEFICIARY PHOTO"
-                helperText="Recent photograph of child beneficiary"
-                value={formData.childPhotoUrl}
-                onChange={(url?: string) => setFormData({ ...formData, childPhotoUrl: url || '' })}
-                onReplace={(newUrl: string) => handleReplaceDocument('childPhoto', newUrl, formData.childPhotoUrl)}
-              />
-            </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                  <PhotoUpload
+                    id="banking-passbookPhotoUrl"
+                    error={errorsByField['banking-passbookPhotoUrl']?.message}
+                    label="PASSBOOK FRONT PAGE PHOTO"
+                    value={formData.passbookPhotoUrl}
+                    onChange={(url?: string) => setFormData({ ...formData, passbookPhotoUrl: url || '' })}
+                    onReplace={(newUrl: string) => handleReplaceDocument('passbookPhoto', newUrl, formData.passbookPhotoUrl)}
+                  />
+                  <PhotoUpload
+                    id="banking-aadhaarCardPhotoUrl"
+                    error={errorsByField['banking-aadhaarCardPhotoUrl']?.message}
+                    label="AADHAAR CARD PHOTO"
+                    value={formData.aadhaarCardPhotoUrl}
+                    onChange={(url?: string) => setFormData({ ...formData, aadhaarCardPhotoUrl: url || '' })}
+                    onReplace={(newUrl: string) => handleReplaceDocument('aadhaarCardPhoto', newUrl, formData.aadhaarCardPhotoUrl)}
+                  />
+                  <PhotoUpload
+                    id="banking-childPhotoUrl"
+                    error={errorsByField['banking-childPhotoUrl']?.message}
+                    label="PASSPORT SIZE / BENEFICIARY PHOTO"
+                    helperText="Recent photograph of child beneficiary"
+                    value={formData.childPhotoUrl}
+                    onChange={(url?: string) => setFormData({ ...formData, childPhotoUrl: url || '' })}
+                    onReplace={(newUrl: string) => handleReplaceDocument('childPhoto', newUrl, formData.childPhotoUrl)}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div
+                  data-testid="bank-deferred-notice"
+                  className="rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3 text-xs text-amber-950 space-y-0.5"
+                >
+                  <p className="font-bold">Bank details will be collected after approval.</p>
+                  <p className="text-[11px] font-medium text-amber-900">
+                    बैंक विवरण स्वीकृति के बाद एकत्र किए जाएंगे।
+                  </p>
+                  <p className="text-[11px] text-amber-800/90">
+                    Bank account fields and Passbook photo unlock only after Leadership approves this survey. Existing stored record data remains safely preserved.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                  <PhotoUpload
+                    id="banking-aadhaarCardPhotoUrl"
+                    error={errorsByField['banking-aadhaarCardPhotoUrl']?.message}
+                    label="AADHAAR CARD PHOTO"
+                    value={formData.aadhaarCardPhotoUrl}
+                    onChange={(url?: string) => setFormData({ ...formData, aadhaarCardPhotoUrl: url || '' })}
+                    onReplace={(newUrl: string) => handleReplaceDocument('aadhaarCardPhoto', newUrl, formData.aadhaarCardPhotoUrl)}
+                  />
+                  <PhotoUpload
+                    id="banking-childPhotoUrl"
+                    error={errorsByField['banking-childPhotoUrl']?.message}
+                    label="PASSPORT SIZE / BENEFICIARY PHOTO"
+                    helperText="Recent photograph of child beneficiary"
+                    value={formData.childPhotoUrl}
+                    onChange={(url?: string) => setFormData({ ...formData, childPhotoUrl: url || '' })}
+                    onReplace={(newUrl: string) => handleReplaceDocument('childPhoto', newUrl, formData.childPhotoUrl)}
+                  />
+                </div>
+              </>
+            )}
           </section>
           )}
 

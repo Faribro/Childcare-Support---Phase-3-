@@ -101,9 +101,24 @@ function getInlineDataUrl(record: any, docType: CanonicalDocumentType): string |
     candidates = [
       record.marksheetPhotoUrl,
       record.marksheet_photo_url,
+      record.previousYearMarksheetPhotoUrl,
+      record.previous_year_marksheet_photo_url,
       record.educationExpenses?.marksheetPhotoUrl,
+      record.educationExpenses?.previousYearMarksheetPhotoUrl,
       record.raw_payload?.educationExpenses?.marksheetPhotoUrl,
+      record.raw_payload?.educationExpenses?.previousYearMarksheetPhotoUrl,
     ];
+  }
+
+  const slotKey = CANONICAL_DOC_TO_PARAM[docType];
+  const attLists = [record.attachments, record.payload?.attachments, record.assetHistory, record.payload?.assetHistory];
+  for (const list of attLists) {
+    if (!Array.isArray(list)) continue;
+    for (const att of list) {
+      if (att && typeof att === 'object' && (att.canonicalDocType === slotKey || att.docType === slotKey)) {
+        candidates.push(att.dataUrl, att.fileData, att.url, att.uri);
+      }
+    }
   }
 
   for (const cand of candidates) {

@@ -15,6 +15,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import { sanitizeReturnUrl } from '@/lib/auth/returnUrl';
 import {
   hasHeartGateUnlocked,
   HEART_GATE_UNLOCKED_EVENT,
@@ -31,6 +32,8 @@ interface EvaluationLoginModalProps {
   onClose: () => void;
   onSuccess?: () => void;
   requireAccessCodeGate?: boolean;
+  returnUrl?: string | null;
+  initialTab?: 'state' | 'leadership';
 }
 
 interface UnlockedStateGate {
@@ -47,10 +50,14 @@ export function EvaluationLoginModal({
   onClose,
   onSuccess,
   requireAccessCodeGate = false,
+  returnUrl,
+  initialTab,
 }: EvaluationLoginModalProps) {
   const router = useRouter();
   const { isUnlocked, user, logout } = useEvaluationAccess();
-  const [activeTab, setActiveTab] = useState<'state' | 'leadership'>('state');
+  const [activeTab, setActiveTab] = useState<'state' | 'leadership'>(initialTab || 'state');
+  const resolvedReturnUrl = returnUrl ? sanitizeReturnUrl(returnUrl, '/supervisor') : null;
+  const wasOpenRef = useRef(false);
   const [isLoading, setIsLoading] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [unsentCount, setUnsentCount] = useState(0);
@@ -73,6 +80,15 @@ export function EvaluationLoginModal({
     window.addEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
     return () => window.removeEventListener(HEART_GATE_UNLOCKED_EVENT, syncHeartGate);
   }, []);
+
+  // Initialize activeTab strictly when modal opens (never reset mid-session on tab switches)
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (isOpen && !wasOpen) {
+      setActiveTab(initialTab || 'state');
+    }
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (isOpen) {
@@ -97,6 +113,20 @@ export function EvaluationLoginModal({
       setUnlockedStateGate(null);
     }
   }, [isOpen, isUnlocked, activeTab, requireAccessCodeGate]);
+
+  const completeAuthAndNavigate = (targetFallback = '/supervisor') => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('child_nutrition:dissolve_navbar'));
+    }
+    onSuccess?.();
+    onClose();
+    const target = resolvedReturnUrl || targetFallback;
+    const currentPath =
+      typeof window !== 'undefined' ? window.location.pathname + window.location.search : '';
+    if (!onSuccess || target !== currentPath) {
+      router.push(target);
+    }
+  };
 
   const handleGateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,7 +184,11 @@ export function EvaluationLoginModal({
         }
         cosmicSound.playEvaluationUnlock();
         onClose();
-        router.push(json.data?.redirectUrl || '/leadership/login?gate=1');
+        const baseRedirect = json.data?.redirectUrl || '/leadership/login?gate=1';
+        const redirectWithReturn = resolvedReturnUrl
+          ? `${baseRedirect}${baseRedirect.includes('?') ? '&' : '?'}returnUrl=${encodeURIComponent(resolvedReturnUrl)}`
+          : baseRedirect;
+        router.push(redirectWithReturn);
         return;
       }
 
@@ -267,21 +301,16 @@ export function EvaluationLoginModal({
               <div className="pt-2 space-y-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (typeof window !== 'undefined') {
-                      window.dispatchEvent(new CustomEvent('child_nutrition:dissolve_navbar'));
-                    }
-                    onSuccess?.();
-                    onClose();
-                    router.push('/supervisor');
-                  }}
+                  onClick={() => completeAuthAndNavigate('/supervisor')}
                   className="w-full py-2.5 px-4 bg-teal-800 hover:bg-teal-900 active:bg-teal-950 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
                 >
                   <Shield className="w-3.5 h-3.5 text-teal-200" />
                   <span>
                     {user.role === 'STATE_REVIEWER'
                       ? `Continue to State Team Dashboard (${user.allowedStates.filter((s: string) => s !== '*').join(', ') || 'State'})`
-                      : 'Continue to Administration Dashboard'}
+                      : resolvedReturnUrl?.startsWith('/supervisor/registrations')
+                        ? 'Continue to Registrations Review'
+                        : 'Continue to Administration Dashboard'}
                   </span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
@@ -433,12 +462,7 @@ export function EvaluationLoginModal({
                 stateGateToken={unlockedStateGate.stateGateToken}
                 onSuccess={() => {
                   cosmicSound.playEvaluationUnlock();
-                  if (typeof window !== 'undefined') {
-                    window.dispatchEvent(new CustomEvent('child_nutrition:dissolve_navbar'));
-                  }
-                  onSuccess?.();
-                  onClose();
-                  router.push('/supervisor');
+                  completeAuthAndNavigate('/supervisor');
                 }}
                 onCancel={onClose}
               />
@@ -500,12 +524,7 @@ export function EvaluationLoginModal({
                 <StateTeamAuthFlow
                   onSuccess={() => {
                     cosmicSound.playEvaluationUnlock();
-                    if (typeof window !== 'undefined') {
-                      window.dispatchEvent(new CustomEvent('child_nutrition:dissolve_navbar'));
-                    }
-                    onSuccess?.();
-                    onClose();
-                    router.push('/supervisor');
+                    completeAuthAndNavigate('/supervisor');
                   }}
                   onCancel={onClose}
                 />
@@ -517,12 +536,7 @@ export function EvaluationLoginModal({
                   isModal={true}
                   onSuccess={() => {
                     cosmicSound.playEvaluationUnlock();
-                    if (typeof window !== 'undefined') {
-                      window.dispatchEvent(new CustomEvent('child_nutrition:dissolve_navbar'));
-                    }
-                    onSuccess?.();
-                    onClose();
-                    router.push('/supervisor');
+                    completeAuthAndNavigate('/supervisor');
                   }}
                   onCancel={onClose}
                 />

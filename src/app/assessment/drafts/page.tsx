@@ -10,6 +10,8 @@ import { DraftCard } from '@/components/forms/DraftCard';
 import { getAllDrafts, deleteDraft } from '@/lib/db/draftRepository';
 import { getAllQueueItems } from '@/lib/db/syncQueueRepository';
 import { claimOrFetchDraftsData, invalidatePortalCache } from '@/lib/portal/portalWarmCache';
+import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
+import { navigateBackToWorkspace } from '@/lib/navigation/workspaceHistory';
 import type { AssessmentRecord, SyncQueueItem } from '@/types/domain';
 import {
   FileText,
@@ -20,6 +22,7 @@ import {
 
 export default function DedicatedDraftsPage() {
   const router = useRouter();
+  const { user, isLoaded } = useEvaluationAccess();
   const [drafts, setDrafts] = useState<AssessmentRecord[]>([]);
   const [queueItems, setQueueItems] = useState<SyncQueueItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -49,29 +52,32 @@ export default function DedicatedDraftsPage() {
     }
   }, []);
 
+  // Wait for server auth hydration before redirecting online unauthenticated users
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      let isAuthed = false;
-      try {
-        const cachedProfile = localStorage.getItem('field_user_profile');
-        if (cachedProfile) {
-          const p = JSON.parse(cachedProfile);
-          if (
-            p &&
-            (p.id ||
-              p.googleEmail ||
-              p.email ||
-              (p.name && p.name !== 'Field Worker' && p.assignedState))
-          ) {
-            isAuthed = true;
-          }
+    if (typeof window === 'undefined' || !isLoaded) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    let isAuthed = false;
+    try {
+      const cachedProfile = localStorage.getItem('field_user_profile');
+      if (cachedProfile) {
+        const p = JSON.parse(cachedProfile);
+        if (
+          p &&
+          (p.id ||
+            p.googleEmail ||
+            p.email ||
+            (p.name && p.name !== 'Field Worker' && p.assignedState))
+        ) {
+          isAuthed = true;
         }
-      } catch (_) {}
-      if (!isAuthed) {
-        router.replace('/app?onboarding=open&mode=signin');
-        return;
       }
+    } catch (_) {}
+    if (!isAuthed && !user?.isVerified) {
+      router.replace('/app?onboarding=open&mode=signin');
     }
+  }, [isLoaded, user?.isVerified, router]);
+
+  useEffect(() => {
 
     loadData(true);
     const handleSyncComplete = () => {
@@ -115,6 +121,11 @@ export default function DedicatedDraftsPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
             href="/app"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              navigateBackToWorkspace(router, '/app');
+            }}
             className="inline-flex items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 hover:text-slate-900 text-xs font-semibold shadow-2xs transition-colors touch-target"
             aria-label="Return to Dashboard"
           >

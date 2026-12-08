@@ -159,6 +159,8 @@ export interface StateTeamOtpChallenge {
 
 // In-memory challenge store (keyed by lowercase normalized workEmail)
 const activeChallenges = new Map<string, StateTeamOtpChallenge>();
+// In-flight dedup lock so concurrent verify-otp calls never emit duplicate admin review emails
+const adminNotifyInFlight = new Set<string>();
 
 function hashOtp(code: string, salt: string): string {
   return crypto.createHash('sha256').update(`${salt}:${code.trim()}`).digest('hex');
@@ -785,7 +787,8 @@ export async function verifyStateTeamOtp(params: {
     notesObj = { text: registration.notes };
   }
 
-  if (!notesObj.adminNotifiedAt) {
+  if (!notesObj.adminNotifiedAt && !adminNotifyInFlight.has(registration.id)) {
+    adminNotifyInFlight.add(registration.id);
     const { resolveCanonicalPortalOrigin } = await import('./welcomeEmailTemplates');
     const appUrl = resolveCanonicalPortalOrigin();
     const reviewUrl = `${appUrl}/supervisor/registrations?id=${registration.id}`;
@@ -828,6 +831,8 @@ export async function verifyStateTeamOtp(params: {
         await store.updateRegistrationNotes(registration.id, JSON.stringify(notesObj));
         registration.notes = JSON.stringify(notesObj);
       } catch (_) {}
+    } finally {
+      adminNotifyInFlight.delete(registration.id);
     }
   }
 

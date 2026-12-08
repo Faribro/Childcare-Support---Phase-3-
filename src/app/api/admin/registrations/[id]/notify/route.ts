@@ -3,6 +3,7 @@ import { resolveUserAccessScope, validateMutationOrigin, logSecurityEvent } from
 import { getOnboardingStore } from '@/lib/server/onboardingStore';
 import { sendAdminPendingRegistrationEmail } from '@/lib/server/emailProvider';
 import { resolveAdminReviewAlertRecipient } from '@/lib/server/stateTeamAuthChallenge';
+import { resolveCanonicalPortalOrigin } from '@/lib/server/welcomeEmailTemplates';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,11 +77,8 @@ export async function POST(
     notesObj = { text: registration.notes };
   }
 
-  const appUrl =
-    process.env.APP_BASE_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    'https://childcare-support-phase-3.vercel.app';
-  const reviewUrl = `${appUrl.replace(/\/+$/, '')}/supervisor/registrations?id=${registration.id}`;
+  const appUrl = resolveCanonicalPortalOrigin();
+  const reviewUrl = `${appUrl}/supervisor/registrations?id=${registration.id}`;
   const adminEmail = resolveAdminReviewAlertRecipient(registration.workEmail);
   const applicantName = `${registration.firstName} ${registration.lastName}`.trim();
   const verifiedAtIso = registration.emailVerified

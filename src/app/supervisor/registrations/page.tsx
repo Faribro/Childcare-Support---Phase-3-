@@ -98,6 +98,9 @@ function RegistrationsReviewContent() {
         fetch('/api/admin/state-team-invitations', { cache: 'no-store', headers: { Accept: 'application/json' } }),
       ]);
       const data = await regRes.json();
+      if (regRes.status === 401 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('child_nutrition:session_unauthorized'));
+      }
       if (!regRes.ok || data.status === 'error') {
         if (!options?.silent) {
           setError(data.error || 'Failed to load registrations.');
@@ -519,6 +522,8 @@ function RegistrationsReviewContent() {
         <EvaluationLoginModal
           isOpen={isLoginModalOpen}
           onClose={() => setIsLoginModalOpen(false)}
+          initialTab="leadership"
+          returnUrl={returnUrl}
           onSuccess={() => {
             setIsLoginModalOpen(false);
             fetchRegistrations();

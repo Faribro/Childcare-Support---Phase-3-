@@ -6,8 +6,10 @@ import {
   registerSubmissionWorkerListeners,
   resumeOnHydration,
 } from '@/features/submission/submissionWorker';
-import { submissionEvents } from '@/features/submission/submissionEvents';
+import { submissionEvents, type SubmissionEventPayload } from '@/features/submission/submissionEvents';
 import { getQueueStats } from '@/lib/db/syncQueueRepository';
+import { triggerServerConfirmedCelebration } from '@/lib/audio/confirmationCue';
+import { SubmissionConfirmationOverlay } from '@/components/feedback/SubmissionConfirmationOverlay';
 
 export interface SyncFlushResult {
   status: 'idle' | 'success' | 'partial' | 'failed' | 'conflict_detected' | 'network_error';
@@ -114,7 +116,22 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const unsubSuccess = submissionEvents.on('submission:success', handleSyncEvent);
+    const handleSyncSuccess = (evtPayload: SubmissionEventPayload) => {
+      if (mounted) {
+        refreshStats();
+      }
+      if (evtPayload?.remoteSubmissionId) {
+        triggerServerConfirmedCelebration({
+          kind: evtPayload.operation === 'UPDATE' ? 'revision' : 'submit',
+          serverConfirmed: true,
+          remoteSubmissionId: evtPayload.remoteSubmissionId,
+          displayRef: evtPayload.displayRef || evtPayload.remoteSubmissionId,
+          version: evtPayload.version,
+        });
+      }
+    };
+
+    const unsubSuccess = submissionEvents.on('submission:success', handleSyncSuccess);
     const unsubFailed = submissionEvents.on('submission:failed', handleSyncEvent);
     const unsubRetrying = submissionEvents.on('submission:retrying', handleSyncEvent);
     const unsubConflict = submissionEvents.on('submission:conflict', handleSyncEvent);
@@ -160,6 +177,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       {children}
+      <SubmissionConfirmationOverlay />
     </SyncContext.Provider>
   );
 }

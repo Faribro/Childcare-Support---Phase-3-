@@ -4,29 +4,16 @@ import React, { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { LeadershipOtpFlow } from '@/components/auth/LeadershipOtpFlow';
-
-/**
- * Validates and sanitizes returnUrl to prevent open redirect vulnerabilities.
- * Must begin with '/' and not start with '//' or '/\' or specify an absolute scheme.
- */
-function sanitizeReturnUrl(rawUrl?: string | null): string {
-  if (!rawUrl || typeof rawUrl !== 'string') return '/supervisor';
-  const trimmed = rawUrl.trim();
-  if (
-    trimmed.startsWith('/') &&
-    !trimmed.startsWith('//') &&
-    !trimmed.startsWith('/\\') &&
-    !trimmed.includes('://')
-  ) {
-    return trimmed;
-  }
-  return '/supervisor';
-}
+import { sanitizeReturnUrl } from '@/lib/auth/returnUrl';
 
 function LeadershipLoginCard() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const safeReturnUrl = sanitizeReturnUrl(searchParams?.get('returnUrl'));
+  const rawReturnTarget =
+    searchParams?.get('returnUrl') ||
+    searchParams?.get('next') ||
+    searchParams?.get('redirect');
+  const safeReturnUrl = sanitizeReturnUrl(rawReturnTarget, '/supervisor');
   const gateUnlocked = searchParams?.get('gate') === '1';
 
   return (
@@ -38,6 +25,10 @@ function LeadershipLoginCard() {
             isModal={false}
             gateUnlocked={gateUnlocked}
             requireAccessGate={true}
+            autoRedirectOnExistingSession={true}
+            onAutoRedirect={() => {
+              router.replace(safeReturnUrl);
+            }}
             onSuccess={() => {
               router.push(safeReturnUrl);
             }}

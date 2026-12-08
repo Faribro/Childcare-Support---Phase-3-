@@ -284,6 +284,11 @@ const DOC_ALIAS_TO_CANONICAL: Record<string, string> = {
   marksheetphoto: 'marksheetPhoto',
   marksheet: 'marksheetPhoto',
   marksheetphotourl: 'marksheetPhoto',
+  previousyearmarksheet: 'marksheetPhoto',
+  previousyearmarksheetphoto: 'marksheetPhoto',
+  previousyearmarksheetphotourl: 'marksheetPhoto',
+  previous_year_marksheet: 'marksheetPhoto',
+  previous_year_marksheet_photo: 'marksheetPhoto',
   caregiversignature: 'caregiverSignature',
   signature: 'caregiverSignature',
   signaturedataurl: 'caregiverSignature',
@@ -464,13 +469,40 @@ export function filterAuthorisedRecord(
   const rewriteAllSlots = role !== 'caseworker';
 
   const hasAttachmentOfType = (canonicalDocType: string): boolean => {
-    if (!Array.isArray(safe.attachments)) return false;
-    return safe.attachments.some((att: any) => {
-      if (!att || typeof att !== 'object') return false;
-      const t = String(att.canonicalDocType || att.docType || att.type || '').trim().toLowerCase();
-      if (DOC_ALIAS_TO_CANONICAL[t] !== canonicalDocType) return false;
-      return Boolean(att.gcsUri || att.url || att.fileData || att.dataUrl || att.cellFormula);
-    });
+    const lists = [
+      safe.attachments,
+      safe.payload?.attachments,
+      safe.assetHistory,
+      safe.payload?.assetHistory,
+    ];
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue;
+      for (const att of list) {
+        if (!att || typeof att !== 'object') continue;
+        const t = String(att.canonicalDocType || att.docType || att.type || att.slot || '')
+          .trim()
+          .toLowerCase();
+        if (DOC_ALIAS_TO_CANONICAL[t] !== canonicalDocType) continue;
+        const s = typeof att.status === 'string' ? att.status.trim().toUpperCase() : '';
+        if (['DELETED', 'REMOVED', 'REJECTED', 'FAILED', 'MISSING'].includes(s)) continue;
+        if (
+          att.gcsUri ||
+          att.gsUri ||
+          att.url ||
+          att.uri ||
+          att.signedUrl ||
+          att.storagePath ||
+          att.storageKey ||
+          att.assetId ||
+          att.fileData ||
+          att.dataUrl ||
+          att.cellFormula
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
   };
 
   const passbookRaw =
@@ -500,7 +532,10 @@ export function filterAuthorisedRecord(
   const marksheetRaw =
     safe.marksheet_photo_url ||
     safe.marksheetPhotoUrl ||
+    safe.previousYearMarksheetPhotoUrl ||
+    safe.previous_year_marksheet_photo_url ||
     safe.educationExpenses?.marksheetPhotoUrl ||
+    safe.educationExpenses?.previousYearMarksheetPhotoUrl ||
     safe.education?.marksheetPhotoUrl ||
     safe['65\nMarksheet Photo Link'];
   const sigRaw =
@@ -582,7 +617,7 @@ export function filterAuthorisedRecord(
   );
   assignOrDelete(
     safe,
-    ['marksheetPhotoUrl', 'marksheet_photo_url', '65\nMarksheet Photo Link', '65\\nMarksheet Photo Link', 'Marksheet Photo Link'],
+    ['marksheetPhotoUrl', 'marksheet_photo_url', 'previousYearMarksheetPhotoUrl', 'previous_year_marksheet_photo_url', '65\nMarksheet Photo Link', '65\\nMarksheet Photo Link', 'Marksheet Photo Link'],
     nextMarksheet
   );
   assignOrDelete(
@@ -621,7 +656,7 @@ export function filterAuthorisedRecord(
   if (safe.educationExpenses && typeof safe.educationExpenses === 'object') {
     safe.educationExpenses = { ...safe.educationExpenses };
     assignOrDelete(safe.educationExpenses, ['feeReceiptPhotoUrl', 'fee_receipt_photo_url', 'feeReceiptUrl', 'feeReceiptLink'], nextFeeReceipt);
-    assignOrDelete(safe.educationExpenses, ['marksheetPhotoUrl', 'marksheet_photo_url', 'marksheetPhotoLink'], nextMarksheet);
+    assignOrDelete(safe.educationExpenses, ['marksheetPhotoUrl', 'marksheet_photo_url', 'marksheetPhotoLink', 'previousYearMarksheetPhotoUrl', 'previous_year_marksheet_photo_url'], nextMarksheet);
   }
   if (safe.education && typeof safe.education === 'object') {
     safe.education = { ...safe.education };
@@ -1565,7 +1600,9 @@ export function normalizeSubmissionData(raw: any, submissionId: string, fallback
     bmi,
     nutrition_status: bmiCategory,
     clinical_notes: pickNonEmptyString(raw['38\nComorbidities'], remarks) || remarks,
-    school_enrolled: educationStatusVal ? educationStatusVal !== 'Not In School' : (raw.school_enrolled ?? raw.schoolEnrolled ?? true),
+    school_enrolled: educationStatusVal
+      ? !/not in school|out of school|completed|dropped out|never enrolled/i.test(educationStatusVal)
+      : (raw.school_enrolled ?? raw.schoolEnrolled ?? true),
     school_type: schoolType,
     school_grade: currentClass,
     school_grade_specify: currentClassSpecify,

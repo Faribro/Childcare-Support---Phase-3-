@@ -38,6 +38,9 @@ class CosmicSoundEngine {
   private ambientActive = false;
   private currentBlend = 0; // 0 = Cosmic Space (top), 1 = Kids Playground (bottom)
 
+  /** Optional external listeners subscribed to mute state changes */
+  private enabledListeners: Set<(enabled: boolean) => void> = new Set();
+
   constructor() {
     if (typeof window !== 'undefined') {
       try {
@@ -50,7 +53,25 @@ class CosmicSoundEngine {
       } catch {
         // Fallback for sandboxed webviews
       }
+      try {
+        window.addEventListener('storage', (e) => {
+          if (e.key === SOUND_STORAGE_KEY) {
+            const nextVal = e.newValue === 'true';
+            if (nextVal !== this.enabled) {
+              this.enabled = nextVal;
+              this.enabledListeners.forEach((fn) => fn(this.enabled));
+            }
+          }
+        });
+      } catch {}
     }
+  }
+
+  public subscribe(listener: (enabled: boolean) => void): () => void {
+    this.enabledListeners.add(listener);
+    return () => {
+      this.enabledListeners.delete(listener);
+    };
   }
 
   private ensureContext(): AudioContext | null {
@@ -73,6 +94,30 @@ class CosmicSoundEngine {
     return this.ctx;
   }
 
+  /**
+   * Synchronously primes and unlocks the shared Web Audio AudioContext inside
+   * a user gesture handler (tap/submit/verify) before any async fetch awaits so
+   * iOS Safari and Android Chrome permit playback once server confirmation arrives.
+   */
+  public primeFromGesture(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      // Schedule a 1-sample zero-amplitude buffer synchronously inside the tap gesture
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore AudioContext blocks cleanly
+    }
+  }
+
   public isEnabled(): boolean {
     return this.enabled;
   }
@@ -93,6 +138,48 @@ class CosmicSoundEngine {
 
     if (!next) {
       this.stopAmbience();
+    }
+    this.enabledListeners.forEach((fn) => fn(this.enabled));
+  }
+
+  /**
+   * Plays a gentle, sunlit garden major triad/ninth chime exclusively after
+   * server confirmation while the tab is visible and sound is enabled.
+   */
+  public playConfirmationChime(kind: 'signin' | 'otp' | 'submit' | 'revision' | 'sync'): void {
+    if (!this.enabled) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    try {
+      const ctx = this.ensureContext();
+      if (!ctx || !this.masterGain) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime;
+      const chordMap: Record<'signin' | 'otp' | 'submit' | 'revision' | 'sync', number[]> = {
+        signin: [523.25, 659.25], // C5 -> E5 welcome chime
+        otp: [587.33, 739.99, 880.0], // D5 -> F#5 -> A5 crisp verified triad
+        revision: [523.25, 659.25, 783.99], // C5 -> E5 -> G5 calm revision chime
+        sync: [493.88, 659.25, 987.77], // B4 -> E5 -> B5 gentle sync chime
+        submit: [523.25, 659.25, 783.99, 1046.5], // C5 -> E5 -> G5 -> C6 warm sunlit bloom
+      };
+      const freqs = chordMap[kind];
+      freqs.forEach((freq, idx) => {
+        const start = now + idx * 0.065;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = idx === freqs.length - 1 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(0.06, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+        osc.connect(gain);
+        gain.connect(this.masterGain!);
+        osc.start(start);
+        osc.stop(start + 0.44);
+      });
+    } catch {
+      // Never block flow on audio playback failures
     }
   }
 

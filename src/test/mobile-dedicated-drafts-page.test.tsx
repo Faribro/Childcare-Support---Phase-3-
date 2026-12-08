@@ -101,7 +101,9 @@ describe('Dedicated Drafts Page (/assessment/drafts)', () => {
     expect(newSurveyLink?.getAttribute('href')).toBe('/assessment/new');
 
     // Draft count
-    expect(screen.getByText('2')).toBeDefined();
+    await waitFor(() => {
+      expect(screen.getByText('2')).toBeDefined();
+    });
   });
 
   it('renders all saved drafts with child name, ART number, and caregiver', async () => {

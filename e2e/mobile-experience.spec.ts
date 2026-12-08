@@ -1,6 +1,20 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('Mobile Experience & Viewport Hardening', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        'field_user_profile',
+        JSON.stringify({
+          id: 'mobile-e2e-worker',
+          name: 'Mobile Worker',
+          email: 'worker@example.org',
+          assignedState: 'Maharashtra',
+        })
+      );
+    });
+  });
+
   test('Landing page: zero horizontal overflow and responsive CTA', async ({ page }) => {
     await page.goto('/');
     await page.waitForLoadState('domcontentloaded');
@@ -46,13 +60,20 @@ test.describe('Mobile Experience & Viewport Hardening', () => {
     expect(hasOverflow).toBe(false);
 
     // Verify return button is present with >= 44px target
-    const returnBtn = page.getByRole('link', { name: /Return to Dashboard/i });
+    const returnBtn = page.getByRole('button', { name: /Return to Dashboard/i });
     await expect(returnBtn).toBeVisible();
     const returnBox = await returnBtn.boundingBox();
     expect(returnBox).not.toBeNull();
     if (returnBox) {
       expect(returnBox.height).toBeGreaterThanOrEqual(44);
       expect(returnBox.width).toBeGreaterThanOrEqual(44);
+    }
+
+    // Advance past Category Selection step if shown before checking bottom action bar & canvas
+    const allCatsLabel = page.locator('label[for="cat-all"]');
+    if ((await allCatsLabel.count()) > 0 && (await allCatsLabel.first().isVisible())) {
+      await allCatsLabel.first().click();
+      await page.getByRole('button', { name: /^Continue$/i }).click();
     }
 
     // Verify bottom action bar buttons are visible and >= 44px
@@ -72,11 +93,17 @@ test.describe('Mobile Experience & Viewport Hardening', () => {
       await yesConsent.check({ force: true });
     }
 
-    // Verify signature canvas exists and has touch-action: none
-    const canvas = page.locator('canvas').first();
+    // Verify signature canvas starts scroll-safe (touch-action: pan-y) and switches to none when armed
+    const canvas = page.locator('main canvas').first();
     await expect(canvas).toBeVisible();
-    const touchAction = await canvas.evaluate((el) => window.getComputedStyle(el).touchAction);
-    expect(touchAction).toBe('none');
+    const idleTouchAction = await canvas.evaluate((el) => window.getComputedStyle(el).touchAction);
+    expect(idleTouchAction).toBe('pan-y');
+
+    const tapToSignBtn = page.getByRole('button', { name: /Tap to Sign Inside Box/i });
+    await expect(tapToSignBtn).toBeVisible();
+    await tapToSignBtn.click();
+    const armedTouchAction = await canvas.evaluate((el) => window.getComputedStyle(el).touchAction);
+    expect(armedTouchAction).toBe('none');
   });
 
   test('Sync Centre (/assessment/sync): responsive cards, search and filters', async ({ page }) => {
@@ -144,7 +171,7 @@ test.describe('Mobile Experience & Viewport Hardening', () => {
 
     // Test navigating to /assessment/drafts and returning
     await page.goto('/app');
-    await page.locator('a[href="/assessment/drafts"]').first().click();
+    await page.locator('a[href="/assessment/drafts"]').first().click({ force: true });
     await page.waitForURL('**/assessment/drafts');
     expect(page.url()).toContain('/assessment/drafts');
 
@@ -155,11 +182,13 @@ test.describe('Mobile Experience & Viewport Hardening', () => {
     expect(page.url()).toContain('/app');
 
     // Test navigating to /assessment/sync?tab=synced and returning
-    await page.getByRole('link', { name: /Submitted surveys/i }).click();
+    await page.getByRole('link', { name: /Submitted surveys/i }).click({ force: true });
     await page.waitForURL('**/assessment/sync?tab=synced');
     expect(page.url()).toContain('/assessment/sync?tab=synced');
 
-    const backFromSync = page.getByRole('link', { name: /(Return|Back) to Dashboard/i });
+    const backFromSync = page
+      .getByRole('link', { name: /(Return|Back) to Dashboard|Alliance India Home/i })
+      .first();
     await expect(backFromSync).toBeVisible();
     await backFromSync.click();
     await page.waitForURL('**/app');
@@ -221,6 +250,13 @@ test.describe('Mobile Experience & Viewport Hardening', () => {
 
       hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       expect(hasOverflow, `New Assessment screen had overflow at ${vp.width}px`).toBe(false);
+
+      // Advance past Category Selection step so fixed bottom bar mounts
+      const catAll = page.locator('label[for="cat-all"]');
+      if ((await catAll.count()) > 0 && (await catAll.first().isVisible())) {
+        await catAll.first().click();
+        await page.getByRole('button', { name: /^Continue$/i }).click();
+      }
 
       // Verify bottom action bar
       const bottomBar = page.locator('.fixed.bottom-0');

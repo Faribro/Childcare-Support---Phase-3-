@@ -19,6 +19,7 @@ import { MiniatureGardenPlayground } from '@/components/garden/MiniatureGardenPl
 import { useScrollSoundscape } from '@/lib/audio/useScrollSoundscape';
 import { RocketSurveyButton } from '@/components/launch/RocketSurveyButton';
 import { AnimatedHeartUnlock } from '@/components/ui/AnimatedHeartUnlock';
+import { markNavigatedFromWorkspace } from '@/lib/navigation/workspaceHistory';
 import { useLaunchTransitionStore, selectIsLaunching } from '@/store/useLaunchTransitionStore';
 import { DASHBOARD_COPY } from '@/lib/constants/dashboardCopy';
 import type { FieldPrincipalInput, RouterPrefetchLike } from '@/lib/portal/portalWarmCache';
@@ -236,6 +237,7 @@ export function MobileKoboHomeScreen({
   // ── Handlers ────────────────────────────────────────────────────────────────
   const handleStartSurvey = (e: React.MouseEvent) => {
     if (typeof window !== 'undefined' && typeof navigator !== 'undefined' && !navigator.onLine) {
+      markNavigatedFromWorkspace();
       window.location.assign('/assessment/new');
       return false;
     }
@@ -244,6 +246,7 @@ export function MobileKoboHomeScreen({
       onRequireAuth();
       return false;
     }
+    markNavigatedFromWorkspace();
     if (onStartSurvey) {
       onStartSurvey(e);
     }
@@ -495,6 +498,7 @@ export function MobileKoboHomeScreen({
             onPreLaunch={handleStartSurvey}
             onFormReady={onFormReady || (() => {
               if (typeof window !== 'undefined') {
+                markNavigatedFromWorkspace();
                 window.location.assign('/assessment/new');
               }
             })}
@@ -721,7 +725,7 @@ export function MobileKoboHomeScreen({
                       <span className="mt-0.5 text-[10px] font-extrabold text-[#072920]">
                         {effectiveBankPending === 0
                           ? 'No pending items'
-                          : `${effectiveBankPending} bank${effectiveBankPending === 1 ? '' : 's'} pending`}
+                          : `${effectiveBankPending} Approved - Bank pending`}
                       </span>
                     </div>
 
