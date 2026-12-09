@@ -45,6 +45,8 @@ import {
 import { BankDetailsEntryModal } from '@/components/sync/BankDetailsEntryModal';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 import { navigateBackToWorkspace } from '@/lib/navigation/workspaceHistory';
+import { subscribeSubmissionStatusChanged } from '@/lib/client/submissionSyncChannel';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 
 export interface UnifiedAssessmentItem {
   id: string;
@@ -321,6 +323,7 @@ function SubmissionStatusBanner({
                 <button
                   type="button"
                   onClick={async () => {
+                    cosmicSound.primeFromGesture();
                     try {
                       const res = await fetch(`/api/submissions/${encodeURIComponent(submittedRef)}/sync-retry`, { method: 'POST' });
                       const d = await res.json();
@@ -377,6 +380,7 @@ function SubmissionStatusBanner({
                 <button
                   type="button"
                   onClick={async () => {
+                    cosmicSound.primeFromGesture();
                     try {
                       const res = await fetch(`/api/submissions/${encodeURIComponent(submittedRef)}/sync-retry`, { method: 'POST' });
                       const d = await res.json();
@@ -871,6 +875,9 @@ function SyncCentreContent() {
     window.addEventListener('child_nutrition:doc_uploaded', handleServerSyncComplete);
     window.addEventListener('child_nutrition:submission_deleted', handleServerSyncComplete);
     window.addEventListener('child_nutrition:record_queued', handleSyncUpdate);
+    const unsubChannel = subscribeSubmissionStatusChanged(() => {
+      handleServerSyncComplete();
+    });
 
     // Periodic autosync check every 30 seconds
     const periodicTimer = setInterval(() => {
@@ -883,6 +890,7 @@ function SyncCentreContent() {
 
     return () => {
       clearInterval(periodicTimer);
+      unsubChannel();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       unsubSuccess();
@@ -910,7 +918,11 @@ function SyncCentreContent() {
       enabled: Boolean(!isEvalUser && user?.isVerified),
       intervalMs: 5000,
       minGapMs: 1500,
-      events: ['child_nutrition:doc_uploaded', 'child_nutrition:submission_deleted'],
+      events: [
+        'child_nutrition:record_synced',
+        'child_nutrition:doc_uploaded',
+        'child_nutrition:submission_deleted',
+      ],
     }
   );
 
@@ -922,6 +934,7 @@ function SyncCentreContent() {
    */
   const handleRetryAll = async () => {
     if (isSyncing) return;
+    cosmicSound.primeFromGesture();
     setIsSyncing(true);
     try {
       await processQueue('manual_retry');
@@ -943,6 +956,7 @@ function SyncCentreContent() {
     if (item.status !== 'failed_retryable') return;
     if (retryingItemId === item.queueId) return; // already in flight
 
+    cosmicSound.primeFromGesture();
     setRetryingItemId(item.queueId);
     try {
       await processQueue('manual_retry');
@@ -1487,6 +1501,7 @@ function SyncCentreContent() {
                   type="button"
                   onClick={() => {
                     triggerHaptic();
+                    cosmicSound.primeFromGesture();
                     setBankTargetItem({
                       ...item,
                       submissionId: item.submissionId || item.id,

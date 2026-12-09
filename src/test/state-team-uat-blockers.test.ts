@@ -52,7 +52,7 @@ describe('Post-Approval & Bank Workflow Stage Derivation', () => {
     expect(stages.missingBankFields).toContain('passbookProof');
   });
 
-  it('keeps approved record in not_yet_due bank workflow when required intake fields remain incomplete', () => {
+  it('routes approved records to pending bank workflow even when intake fields remain incomplete (non-approved stays not_yet_due)', () => {
     const incompleteApproved = {
       id: 'sub-124',
       childName: 'Incomplete Child',
@@ -66,7 +66,19 @@ describe('Post-Approval & Bank Workflow Stage Derivation', () => {
     const stages = deriveSubmissionStages(incompleteApproved);
     expect(stages.approvalState).toBe('approved');
     expect(stages.intakeCompleteness).toBe('incomplete');
-    expect(stages.bankWorkflow).toBe('not_yet_due');
+    expect(stages.bankWorkflow).toBe('pending');
+
+    const incompletePendingApproval = deriveSubmissionStages({
+      id: 'sub-125',
+      childName: 'Unapproved Incomplete Child',
+      state: 'Maharashtra',
+      district: 'Pune',
+      approval: 'PENDING',
+      approvedAllianceIndia: 'Pending',
+      hasPassbook: false,
+    });
+    expect(incompletePendingApproval.approvalState).toBe('pending');
+    expect(incompletePendingApproval.bankWorkflow).toBe('not_yet_due');
   });
 
   it('identifies record as Approved — Bank Details Complete when passbook proof and account are present', () => {

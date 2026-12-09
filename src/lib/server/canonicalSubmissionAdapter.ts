@@ -1617,6 +1617,20 @@ export function normalizeSubmissionData(raw: any, submissionId: string, fallback
     uniform,
     transport,
     other_expenses: otherExpenses,
+    approvedAllianceIndia: approvedAllianceIndia || raw.approvedAllianceIndia || p.approvedAllianceIndia || 'Pending',
+    approvalStatus:
+      pickNonEmptyString(
+        raw.approvalStatus,
+        p.approvalStatus,
+        rp.approvalStatus,
+        approvedAllianceIndia === 'Approved' ? 'APPROVED' : ''
+      ) || (approvedAllianceIndia === 'Approved' ? 'APPROVED' : 'PENDING'),
+    isApproved: Boolean(
+      raw.isApproved ||
+        p.isApproved ||
+        String(raw.approvalStatus || p.approvalStatus || '').toUpperCase() === 'APPROVED' ||
+        approvedAllianceIndia === 'Approved'
+    ),
     version,
     revision: version,
     created_at:
@@ -2714,6 +2728,19 @@ class CanonicalSubmissionAdapterService {
               ...(raw.feeReceiptPhotoUrl ? { feeReceiptPhotoUrl: raw.feeReceiptPhotoUrl } : {}),
               ...(raw.marksheetPhotoUrl ? { marksheetPhotoUrl: raw.marksheetPhotoUrl } : {}),
               ...(raw.signatureDataUrl ? { signatureDataUrl: raw.signatureDataUrl } : {}),
+              ...(raw.approvalStatus !== undefined ? { approvalStatus: raw.approvalStatus } : {}),
+              ...(raw.approvedAllianceIndia !== undefined ? { approvedAllianceIndia: raw.approvedAllianceIndia } : {}),
+              ...(raw.isApproved !== undefined ? { isApproved: raw.isApproved } : {}),
+              ...(raw.approvedAt !== undefined ? { approvedAt: raw.approvedAt } : {}),
+              ...(raw.approvedBy !== undefined ? { approvedBy: raw.approvedBy } : {}),
+              ...(raw.approvalDate !== undefined ? { approvalDate: raw.approvalDate } : {}),
+              ...(raw.hasChildPhoto !== undefined ? { hasChildPhoto: raw.hasChildPhoto } : {}),
+              ...(raw.hasAadhaar !== undefined ? { hasAadhaar: raw.hasAadhaar } : {}),
+              ...(raw.hasPassbook !== undefined ? { hasPassbook: raw.hasPassbook } : {}),
+              ...(raw.hasFeeReceipt !== undefined ? { hasFeeReceipt: raw.hasFeeReceipt } : {}),
+              ...(raw.hasMarksheet !== undefined ? { hasMarksheet: raw.hasMarksheet } : {}),
+              ...(raw.hasSignature !== undefined ? { hasSignature: raw.hasSignature } : {}),
+              ...(raw.updatedAt !== undefined ? { updatedAt: raw.updatedAt } : {}),
               ...(raw.status !== undefined ? { status: raw.status } : {}),
               ...(raw.submissionTime !== undefined ? { submissionTime: raw.submissionTime } : {}),
             }

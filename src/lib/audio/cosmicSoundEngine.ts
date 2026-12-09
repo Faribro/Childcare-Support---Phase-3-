@@ -15,6 +15,7 @@ const SOUND_STORAGE_KEY = 'cosmic-sound-enabled';
 class CosmicSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private confirmationGain: GainNode | null = null;
 
   // Space bus (blend = 0)
   private spaceGain: GainNode | null = null;
@@ -86,6 +87,9 @@ class CosmicSoundEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.enabled ? 1 : 0;
       this.masterGain.connect(this.ctx.destination);
+      this.confirmationGain = this.ctx.createGain();
+      this.confirmationGain.gain.value = 1;
+      this.confirmationGain.connect(this.ctx.destination);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -144,14 +148,14 @@ class CosmicSoundEngine {
 
   /**
    * Plays a gentle, sunlit garden major triad/ninth chime exclusively after
-   * server confirmation while the tab is visible and sound is enabled.
+   * server confirmation while the tab is visible (always ON by default).
    */
   public playConfirmationChime(kind: 'signin' | 'otp' | 'submit' | 'revision' | 'sync'): void {
-    if (!this.enabled) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     try {
       const ctx = this.ensureContext();
-      if (!ctx || !this.masterGain) return;
+      if (!ctx) return;
+      const outputNode = this.confirmationGain || ctx.destination;
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
       }
@@ -174,7 +178,7 @@ class CosmicSoundEngine {
         gain.gain.linearRampToValueAtTime(0.06, start + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
         osc.connect(gain);
-        gain.connect(this.masterGain!);
+        gain.connect(outputNode);
         osc.start(start);
         osc.stop(start + 0.44);
       });

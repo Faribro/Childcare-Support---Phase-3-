@@ -24,6 +24,7 @@ import { platformRegistry } from '@/lib/platform/platformRegistry';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
 import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { triggerServerConfirmedCelebration } from '@/lib/audio/confirmationCue';
+import { sanitizeReturnUrl } from '@/lib/auth/returnUrl';
 
 const STATE_GATE_STORAGE_KEY = 'csc_state_gate_token';
 const SPAM_CHECK_NOTICE =
@@ -76,6 +77,8 @@ export interface StateTeamAuthFlowProps {
   lockedStateCode?: string;
   stateGateToken?: string | null;
   initialSubTab?: 'signin' | 'register';
+  returnUrl?: string | null;
+  redirectOnSuccess?: boolean;
 }
 
 export function StateTeamAuthFlow({
@@ -86,8 +89,11 @@ export function StateTeamAuthFlow({
   lockedStateCode,
   stateGateToken,
   initialSubTab = 'signin',
+  returnUrl,
+  redirectOnSuccess = true,
 }: StateTeamAuthFlowProps) {
   const router = useRouter();
+  const safeSuccessRedirect = sanitizeReturnUrl(returnUrl, '/supervisor');
   const [subTab, setSubTab] = useState<'signin' | 'register' | 'otp_signin'>(initialSubTab);
 
   useEffect(() => {
@@ -207,7 +213,10 @@ export function StateTeamAuthFlow({
           name: user.name || workEmail.split('@')[0],
           role: user.role || 'STATE_REVIEWER',
           allowedStates: user.allowedStates || ['Maharashtra'],
-          allowedDistricts: user.allowedDistricts || [],
+          allowedDistricts:
+            Array.isArray(user.allowedDistricts) && user.allowedDistricts.length > 0
+              ? user.allowedDistricts
+              : ['*'],
           isVerified: true,
           canEdit: true,
         };
@@ -215,13 +224,17 @@ export function StateTeamAuthFlow({
         setSuccessMessage('Signed in successfully! Redirecting to dashboard…');
         setTimeout(() => {
           onSuccess?.();
-          router.push('/supervisor');
+          if (redirectOnSuccess !== false) {
+            router.push(safeSuccessRedirect);
+          }
         }, 500);
       } else {
         setSuccessMessage('Signed in successfully! Redirecting…');
         setTimeout(() => {
           onSuccess?.();
-          router.push('/supervisor');
+          if (redirectOnSuccess !== false) {
+            router.push(safeSuccessRedirect);
+          }
         }, 500);
       }
     } catch {
@@ -412,7 +425,10 @@ export function StateTeamAuthFlow({
           name: session.name,
           role: 'STATE_REVIEWER',
           allowedStates: session.allowedStates || [requestedState],
-          allowedDistricts: [],
+          allowedDistricts:
+            Array.isArray(session.allowedDistricts) && session.allowedDistricts.length > 0
+              ? session.allowedDistricts
+              : ['*'],
           isVerified: true,
           canEdit: session.canEdit ?? true,
         };
@@ -427,7 +443,9 @@ export function StateTeamAuthFlow({
         });
         setTimeout(() => {
           onSuccess?.();
-          router.push('/supervisor');
+          if (redirectOnSuccess !== false) {
+            router.push(safeSuccessRedirect);
+          }
         }, 500);
       } else {
         setSuccessMessage(data.message || 'Email verified! Your registration is pending administrator approval.');
@@ -1056,7 +1074,9 @@ export function StateTeamAuthFlow({
                 type="button"
                 onClick={() => {
                   onSuccess?.();
-                  router.push('/supervisor');
+                  if (redirectOnSuccess !== false) {
+                    router.push(safeSuccessRedirect);
+                  }
                 }}
                 className="w-full py-2.5 px-4 bg-teal-800 hover:bg-teal-900 text-white font-semibold text-sm rounded-xl transition-colors cursor-pointer"
               >

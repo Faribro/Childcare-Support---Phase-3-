@@ -370,7 +370,9 @@ describe('BUG A/B and Items 1-4 Regressions', () => {
       window.removeEventListener(SERVER_CONFIRMATION_EVENT, handler);
     });
 
-    it('renders garden confirmation overlay with Survey ID and shared mute toggle', () => {
+    it('renders garden confirmation overlay with Survey ID and no mute toggle button', () => {
+      // Even when cosmic ambient sound is muted, confirmation chimes remain active
+      cosmicSound.setEnabled(false);
       render(<SubmissionConfirmationOverlay />);
       act(() => {
         window.dispatchEvent(
@@ -387,7 +389,11 @@ describe('BUG A/B and Items 1-4 Regressions', () => {
 
       expect(screen.getByText('Revision submitted')).toBeDefined();
       expect(screen.getByText(/MH-JAL-071502-01/)).toBeDefined();
-      expect(screen.getByRole('button', { name: /Mute confirmation sounds/i })).toBeDefined();
+      expect(
+        screen.queryByRole('button', { name: /Mute confirmation sounds|Unmute confirmation sounds/i })
+      ).toBeNull();
+      expect(screen.getByRole('button', { name: /Close confirmation/i })).toBeDefined();
+      cosmicSound.setEnabled(true);
     });
   });
 

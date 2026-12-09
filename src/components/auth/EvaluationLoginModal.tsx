@@ -460,6 +460,8 @@ export function EvaluationLoginModal({
                 lockedState={unlockedStateGate.state}
                 lockedStateCode={unlockedStateGate.lgdNumericCode}
                 stateGateToken={unlockedStateGate.stateGateToken}
+                returnUrl={resolvedReturnUrl}
+                redirectOnSuccess={false}
                 onSuccess={() => {
                   cosmicSound.playEvaluationUnlock();
                   completeAuthAndNavigate('/supervisor');
@@ -522,6 +524,8 @@ export function EvaluationLoginModal({
               {/* Tab 1: State Evaluation */}
               {activeTab === 'state' && (
                 <StateTeamAuthFlow
+                  returnUrl={resolvedReturnUrl}
+                  redirectOnSuccess={false}
                   onSuccess={() => {
                     cosmicSound.playEvaluationUnlock();
                     completeAuthAndNavigate('/supervisor');

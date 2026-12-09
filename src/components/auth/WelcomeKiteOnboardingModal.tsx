@@ -25,6 +25,7 @@ import { platformRegistry } from '@/lib/platform/platformRegistry';
 import { CosmicSpaceButton } from '@/components/ui/CosmicSpaceButton';
 import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { triggerServerConfirmedCelebration } from '@/lib/audio/confirmationCue';
+import { sanitizeReturnUrl } from '@/lib/auth/returnUrl';
 
 const SPAM_CHECK_NOTICE =
   "Can't find this email? Check your spam or junk folder and mark it Not spam.";
@@ -46,6 +47,7 @@ interface WelcomeKiteOnboardingModalProps {
     lastName?: string;
   } | null;
   initialMode?: 'signin' | 'register';
+  returnUrl?: string | null;
 }
 
 export function WelcomeKiteOnboardingModal({
@@ -54,6 +56,7 @@ export function WelcomeKiteOnboardingModal({
   onSuccess,
   initialTicketData,
   initialMode,
+  returnUrl,
 }: WelcomeKiteOnboardingModalProps) {
   const router = useRouter();
 
@@ -319,7 +322,7 @@ export function WelcomeKiteOnboardingModal({
       onSuccess?.();
       onClose();
       if (!onSuccess) {
-        router.replace('/app');
+        router.replace(returnUrl ? sanitizeReturnUrl(returnUrl, '/app') : '/app');
       }
       router.refresh?.();
     } catch {
@@ -438,7 +441,7 @@ export function WelcomeKiteOnboardingModal({
       onSuccess?.();
       onClose();
       if (!onSuccess) {
-        router.replace(data.redirectUrl || '/assessment/new');
+        router.replace(sanitizeReturnUrl(returnUrl || data.redirectUrl, '/app'));
       }
       router.refresh?.();
     } catch {

@@ -15,6 +15,10 @@ import {
 import { extractBankFields } from '@/lib/shared/submissionStages';
 import { PhotoUpload } from '@/components/ui/PhotoUpload';
 import { notifySubmissionStatusChanged } from '@/lib/client/submissionSyncChannel';
+import { invalidatePortalCache } from '@/lib/portal/portalWarmCache';
+import { broadcastRealtimeUpdate } from '@/hooks/useSmartRealtimeRefresh';
+import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
+import { triggerServerConfirmedCelebration } from '@/lib/audio/confirmationCue';
 
 export interface BankDetailsEntryModalProps {
   isOpen: boolean;
@@ -220,6 +224,7 @@ export function BankDetailsEntryModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    cosmicSound.primeFromGesture();
     setErrorMessage(null);
     setIsConflict(false);
     setSuccessMessage(null);
@@ -375,7 +380,18 @@ export function BankDetailsEntryModal({
         setExistingPassbookLabel('Passbook uploaded & stored securely');
       }
 
+      invalidatePortalCache('sync');
       notifySubmissionStatusChanged('bank_details_saved');
+      broadcastRealtimeUpdate('child_nutrition:record_synced');
+      triggerServerConfirmedCelebration({
+        kind: 'revision',
+        serverConfirmed: true,
+        remoteSubmissionId: targetId,
+        displayRef: submission.childName || targetId,
+        version: Number(postPatchVersion) || activeRevision + 1,
+        subtitleEn: 'Bank details and passbook saved on central server.',
+        subtitleHi: 'बैंक विवरण और पासबुक केंद्रीय सर्वर पर सुरक्षित हो गए।',
+      });
       setSuccessMessage(
         isNewFileSelected
           ? 'Bank details and passbook document saved and confirmed on server!'

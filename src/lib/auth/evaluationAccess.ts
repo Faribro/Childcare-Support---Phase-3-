@@ -167,8 +167,8 @@ export function useEvaluationAccess() {
                 supervisorReadModel.initiateFetch(true).catch(() => {});
               }
             }
-          } else if (active && json?.data && json.data.isVerified === false) {
-            // Unauthenticated response (isVerified: false): clear cached credentials
+          } else if (active && json?.status === 'success' && (!json.data || json.data.isVerified === false)) {
+            // Unauthenticated response (null or isVerified: false): clear cached credentials
             setUser(null);
             setUnlocked(false);
             setEvaluationUnlocked(false, null);

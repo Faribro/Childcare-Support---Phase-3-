@@ -166,6 +166,15 @@ export default function SupervisorAssessmentsPage() {
     }
   }, []);
 
+  const currentReturnUrl = useMemo(() => {
+    const sp = new URLSearchParams();
+    if (worklistTab !== 'all') sp.set('worklist', worklistTab);
+    if (workerFilter) sp.set('worker', workerFilter);
+    if (missingDocFilter) sp.set('missingDoc', missingDocFilter);
+    const qs = sp.toString();
+    return qs ? `/supervisor/assessments?${qs}` : '/supervisor/assessments';
+  }, [worklistTab, workerFilter, missingDocFilter]);
+
   // Debounce global search input to prevent main-thread jank across large datasets (10,000 rows)
   useEffect(() => {
     if (!searchTerm) {
@@ -1021,6 +1030,7 @@ export default function SupervisorAssessmentsPage() {
         {!isFieldWorker && (
           <EvaluationLoginModal
             isOpen={isLoginModalOpen}
+            returnUrl={currentReturnUrl}
             onClose={() => setIsLoginModalOpen(false)}
           />
         )}
@@ -1979,6 +1989,7 @@ export default function SupervisorAssessmentsPage() {
 
       <EvaluationLoginModal
         isOpen={isLoginModalOpen}
+        returnUrl={currentReturnUrl}
         onClose={() => setIsLoginModalOpen(false)}
       />
 

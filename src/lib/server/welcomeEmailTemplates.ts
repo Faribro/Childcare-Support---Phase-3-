@@ -41,6 +41,29 @@ const BLOCKED_URL_SHORTENER_HOSTS = new Set([
   'tiny.cc',
 ]);
 
+// Allow only the canonical production custom domain and direct Cloud Run hosts (including tagged canaries)
+// belonging strictly to the `csc-production` service (never arbitrary `*.a.run.app` preview/foreign services).
+const ALLOWLISTED_CLOUD_RUN_HOST_RE =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?---)?csc-production-[a-z0-9-]+(?:\.[a-z0-9-]+)+\.run\.app$/;
+
+export function isAllowlistedPortalHost(rawHost?: string | null): boolean {
+  if (!rawHost || typeof rawHost !== 'string') return false;
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('@') || trimmed.includes('?') || trimmed.includes('#')) {
+    return false;
+  }
+  const colonIdx = trimmed.indexOf(':');
+  const hostname = colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
+  const port = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : '';
+  if (port && port !== '443') {
+    return false;
+  }
+  if (hostname === 'childcare.allianceindia.org') {
+    return true;
+  }
+  return ALLOWLISTED_CLOUD_RUN_HOST_RE.test(hostname);
+}
+
 export function escapeEmailHtml(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
   return raw
@@ -68,11 +91,15 @@ export function resolveCanonicalPortalOrigin(rawOverride?: string | null): strin
       if (BLOCKED_URL_SHORTENER_HOSTS.has(host)) {
         continue;
       }
-      if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && host === 'localhost')) {
-        // In production emails, never emit non-production Cloud Run/preview hosts
-        if (host === 'childcare.allianceindia.org' || process.env.NODE_ENV !== 'production') {
-          return parsed.origin.replace(/\/+$/, '');
-        }
+      if (parsed.protocol === 'https:' && isAllowlistedPortalHost(parsed.host)) {
+        return parsed.origin.replace(/\/+$/, '');
+      }
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        ((parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1')) ||
+          parsed.protocol === 'https:')
+      ) {
+        return parsed.origin.replace(/\/+$/, '');
       }
     } catch {
       // Ignore malformed candidate and fall through

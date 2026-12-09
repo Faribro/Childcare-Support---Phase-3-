@@ -267,7 +267,7 @@ export function verifyOnboardingTicket(ticketString?: string | null): Onboarding
 /**
  * Builds the canonical Google OAuth 2.0 authorization URL.
  */
-export function buildGoogleAuthUrl(req: NextRequest, returnTo: string = '/assessment/new'): {
+export function buildGoogleAuthUrl(req: NextRequest, returnTo: string = '/app'): {
   authUrl: string;
   stateToken: string;
 } {

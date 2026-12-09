@@ -156,7 +156,7 @@ describe('Phase C: Conditional Document Requirements Engine', () => {
       expect(stages.bankWorkflow).toBe('not_yet_due');
     });
 
-    it('2. Missing document with recorded reason -> not_available_reason_recorded, pending_review, not complete, bank not_yet_due', () => {
+    it('2. Missing document with recorded reason -> not_available_reason_recorded, pending_review; approved records still enter pending bank workflow', () => {
       const record = {
         ...baseValidChild,
         supportCategories: ['education'],
@@ -165,7 +165,7 @@ describe('Phase C: Conditional Document Requirements Engine', () => {
         feeReceiptNotAvailable: true,
         feeReceiptNotAvailableReason: 'Lost / destroyed in household',
         marksheetPhotoUrl: 'data:image/png;base64,marksheet',
-        approvedAllianceIndia: 'Approved', // Even if approved, pending doc review prevents bank workflow!
+        approvedAllianceIndia: 'Approved',
       };
 
       const stages = deriveSubmissionStages(record);
@@ -174,8 +174,14 @@ describe('Phase C: Conditional Document Requirements Engine', () => {
       expect(stages.missingIntakeFields).not.toContain('feeReceiptPhoto');
       expect(stages.pendingReviewDocs).toContain('feeReceiptPhoto');
       expect(stages.intakeCompleteness).toBe('pending_review');
-      // Must not appear in Bank Details while doc review is pending!
-      expect(stages.bankWorkflow).toBe('not_yet_due');
+      // Approved children must appear in Bank Pending immediately even while optional/intake docs await review
+      expect(stages.bankWorkflow).toBe('pending');
+
+      const pendingStages = deriveSubmissionStages({
+        ...record,
+        approvedAllianceIndia: 'Pending',
+      });
+      expect(pendingStages.bankWorkflow).toBe('not_yet_due');
     });
 
     it('3. Reviewed/approved exception -> verified, complete, unlocks bank workflow', () => {
@@ -200,7 +206,7 @@ describe('Phase C: Conditional Document Requirements Engine', () => {
       expect(stages.bankWorkflow).toBe('pending');
     });
 
-    it('4. Rejected exception requiring replacement -> rejected, missing intake field, incomplete, bank not_yet_due', () => {
+    it('4. Rejected exception requiring replacement -> rejected, missing intake field, incomplete; bank follows approval status', () => {
       const record = {
         ...baseValidChild,
         supportCategories: ['education'],
@@ -217,7 +223,7 @@ describe('Phase C: Conditional Document Requirements Engine', () => {
       expect(stages.documentReview.feeReceipt).toBe('rejected');
       expect(stages.missingIntakeFields).toContain('feeReceiptPhoto');
       expect(stages.intakeCompleteness).toBe('incomplete');
-      expect(stages.bankWorkflow).toBe('not_yet_due');
+      expect(stages.bankWorkflow).toBe('pending');
     });
 
     it('5. Nutrition-only category -> no false education document pending items', () => {

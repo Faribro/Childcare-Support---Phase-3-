@@ -6,6 +6,7 @@ import { buildRateLimitHeaders, checkUserAwareRateLimit } from '@/lib/server/rat
 import { logServerError } from '@/lib/server/errorLogger';
 import { deriveApprovalState } from '@/lib/shared/submissionStages';
 import { dispatchChildApprovalBankNotifications } from '@/lib/server/childApprovalNotificationService';
+import { resolveRequestNotificationOrigin } from '@/lib/server/appUrl';
 import {
   resolveServerVerifiedRole,
   resolveUserAccessScope,
@@ -678,6 +679,7 @@ export async function PATCH(
           updatedRecord: postPatchRecord,
           actorId: scope.userId,
           actorName: scope.name,
+          baseUrlOverride: resolveRequestNotificationOrigin(req),
         });
       } catch (notifyErr: any) {
         console.warn('[APPROVAL_NOTIFICATION] Dispatch error (non-fatal):', notifyErr?.message || notifyErr);

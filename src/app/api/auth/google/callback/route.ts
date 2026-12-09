@@ -10,6 +10,7 @@ import {
 import { getOnboardingStore } from '@/lib/server/onboardingStore';
 import { createSessionToken, setSessionCookie } from '@/lib/server/sessionService';
 import { getPublicAppBaseUrl, resolveSafeRedirectUrl } from '@/lib/server/appUrl';
+import { sanitizeReturnUrl } from '@/lib/auth/returnUrl';
 
 export const dynamic = 'force-dynamic';
 
@@ -87,7 +88,7 @@ export async function GET(req: NextRequest) {
       allowedDistricts: [existingProfile.assignedDistrict],
     });
 
-    const destination = verifiedState.returnTo || '/assessment/new';
+    const destination = sanitizeReturnUrl(verifiedState.returnTo, '/app');
     const redirectUrl = resolveSafeRedirectUrl(destination, req).toString();
     const response = NextResponse.redirect(redirectUrl);
 

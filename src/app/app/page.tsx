@@ -22,12 +22,14 @@ import { markWorkspaceHome, markNavigatedFromWorkspace } from '@/lib/navigation/
 import { WelcomeKiteOnboardingModal } from '@/components/auth/WelcomeKiteOnboardingModal';
 import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
 import { subscribeSubmissionStatusChanged } from '@/lib/client/submissionSyncChannel';
+import { sanitizeReturnUrl } from '@/lib/auth/returnUrl';
 
 export default function FieldWorkspacePage() {
   const router = useRouter();
   const { user, isLoaded } = useEvaluationAccess();
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [onboardingInitialMode, setOnboardingInitialMode] = useState<'signin' | 'register'>('signin');
+  const [onboardingReturnUrl, setOnboardingReturnUrl] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 
   const checkAuth = useCallback(() => {
@@ -400,6 +402,9 @@ export default function FieldWorkspacePage() {
         } else {
           setOnboardingInitialMode('register');
         }
+        const rawReturn = params.get('returnUrl') || params.get('returnTo');
+        const safeReturn = rawReturn ? sanitizeReturnUrl(rawReturn, '/app') : null;
+        setOnboardingReturnUrl(safeReturn && safeReturn !== '/app' ? safeReturn : null);
         setIsOnboardingOpen(true);
       }
     }
@@ -410,6 +415,9 @@ export default function FieldWorkspacePage() {
       } else if (e?.detail?.mode === 'register') {
         setOnboardingInitialMode('register');
       }
+      const rawReturn = e?.detail?.returnUrl || e?.detail?.returnTo;
+      const safeReturn = rawReturn ? sanitizeReturnUrl(rawReturn, '/app') : null;
+      setOnboardingReturnUrl(safeReturn && safeReturn !== '/app' ? safeReturn : null);
       setIsOnboardingOpen(true);
     };
 
@@ -418,6 +426,7 @@ export default function FieldWorkspacePage() {
   }, []);
 
   const handleRequireAuth = useCallback(() => {
+    setOnboardingReturnUrl(null);
     setOnboardingInitialMode('signin');
     setIsOnboardingOpen(true);
   }, []);
@@ -635,10 +644,24 @@ export default function FieldWorkspacePage() {
       <WelcomeKiteOnboardingModal
         isOpen={isOnboardingOpen}
         initialMode={onboardingInitialMode}
-        onClose={() => setIsOnboardingOpen(false)}
-        onSuccess={() => {
+        returnUrl={onboardingReturnUrl}
+        onClose={() => {
           setIsOnboardingOpen(false);
-          router.push('/assessment/new');
+          setOnboardingReturnUrl(null);
+        }}
+        onSuccess={() => {
+          const target = onboardingReturnUrl;
+          setIsOnboardingOpen(false);
+          setOnboardingReturnUrl(null);
+          setIsAuthenticated(true);
+          refreshDrafts();
+          refreshWaiting();
+          if (target && target !== '/app') {
+            router.replace(target);
+          } else {
+            router.replace('/app');
+            refreshSubmitted();
+          }
         }}
       />
     </AppShell>

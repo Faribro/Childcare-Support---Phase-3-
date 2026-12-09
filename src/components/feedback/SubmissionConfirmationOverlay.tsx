@@ -2,8 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Volume2, VolumeX, ArrowRight, X } from 'lucide-react';
-import { cosmicSound } from '@/lib/audio/cosmicSoundEngine';
+import { ArrowRight, X } from 'lucide-react';
 import {
   SERVER_CONFIRMATION_EVENT,
   type ConfirmationCueKind,
@@ -69,15 +68,7 @@ export function SubmissionConfirmationOverlay() {
   const router = useRouter();
   const pathname = usePathname();
   const [active, setActive] = useState<ServerConfirmedCelebrationPayload | null>(null);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => cosmicSound.isEnabled());
   const [lang, setLang] = useState<'en' | 'hi'>('en');
-
-  useEffect(() => {
-    setSoundEnabled(cosmicSound.isEnabled());
-    return cosmicSound.subscribe((enabled) => {
-      setSoundEnabled(enabled);
-    });
-  }, []);
 
   useEffect(() => {
     const handleConfirmation = (evt: Event) => {
@@ -101,15 +92,6 @@ export function SubmissionConfirmationOverlay() {
     }, autoDismissMs);
     return () => window.clearTimeout(timer);
   }, [active]);
-
-  const handleToggleSound = useCallback(() => {
-    const next = !cosmicSound.isEnabled();
-    cosmicSound.setEnabled(next);
-    if (next) {
-      cosmicSound.primeFromGesture();
-      cosmicSound.playConfirmationChime(active?.kind || 'submit');
-    }
-  }, [active?.kind]);
 
   const handleViewSubmitted = useCallback(() => {
     setActive(null);
@@ -222,15 +204,6 @@ export function SubmissionConfirmationOverlay() {
                 <p className="text-xs text-slate-600 leading-snug">{subtitle}</p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleToggleSound}
-                  aria-label={soundEnabled ? 'Mute confirmation sounds' : 'Unmute confirmation sounds'}
-                  title={soundEnabled ? 'Sound On' : 'Sound Muted'}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
-                >
-                  {soundEnabled ? <Volume2 className="h-3.5 w-3.5 text-emerald-700" /> : <VolumeX className="h-3.5 w-3.5 text-slate-400" />}
-                </button>
                 <button
                   type="button"
                   onClick={() => setActive(null)}

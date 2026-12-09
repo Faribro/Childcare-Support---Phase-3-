@@ -10,6 +10,7 @@ import { createSessionToken, setSessionCookie } from '@/lib/server/sessionServic
 import { validateMutationOrigin } from '@/lib/server/authorisation';
 import { verifyMobileTicket, validateAndFormatIndianMobile } from '@/lib/server/phoneValidation';
 import { verifyEmailTicket } from '@/lib/server/fieldEmailOtpChallenge';
+import { sanitizeReturnUrl } from '@/lib/auth/returnUrl';
 
 export async function POST(req: NextRequest) {
   const originCheck = validateMutationOrigin(req);
@@ -27,7 +28,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ status: 'error', error: 'Malformed JSON payload' }, { status: 400 });
   }
 
-  const { firstName, lastName, state, district, invitationCode, srName, ssrName, emailTicket, mobileNumber, mobileTicket } = body || {};
+  const { firstName, lastName, state, district, invitationCode, srName, ssrName, emailTicket, mobileNumber, mobileTicket, returnUrl, returnTo } = body || {};
+  const safeRedirectUrl = sanitizeReturnUrl(returnUrl || returnTo, '/app');
 
   let verifiedMobile: string | undefined = undefined;
   let isMobileVerified = false;
@@ -217,7 +219,7 @@ export async function POST(req: NextRequest) {
     {
       status: 'success',
       message: 'Onboarding completed successfully. Welcome to Childcare Support!',
-      redirectUrl: '/assessment/new',
+      redirectUrl: safeRedirectUrl,
       profile: safeProfile,
       data: {
         profile: safeProfile,

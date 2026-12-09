@@ -228,7 +228,7 @@ describe('Onboarding Next.js HTTP API Route Handlers', () => {
       expect(json.data.profile.assignedState).toBe('Rajasthan');
       expect(json.data.profile.assignedDistrict).toBe('Jaipur');
       expect(json.data.session.role).toBe('FIELD_USER');
-      expect(json.redirectUrl).toBe('/assessment/new');
+      expect(json.redirectUrl).toBe('/app');
 
       // Check session cookie issued
       const setCookie = res.headers.get('set-cookie');
@@ -282,7 +282,7 @@ describe('Onboarding Next.js HTTP API Route Handlers', () => {
       expect(json.data.profile.srName).toBe('CSC Sagar');
       expect(json.data.profile.ssrName).toBe('Pune care center');
       expect(json.data.session.role).toBe('FIELD_USER');
-      expect(json.redirectUrl).toBe('/assessment/new');
+      expect(json.redirectUrl).toBe('/app');
 
       const setCookie = res.headers.get('set-cookie');
       expect(setCookie).toContain('evaluation_session_token=');

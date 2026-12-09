@@ -7,6 +7,10 @@
  */
 
 import { NextRequest } from 'next/server';
+import {
+  DEFAULT_PRODUCTION_APP_URL,
+  isAllowlistedPortalHost,
+} from './welcomeEmailTemplates';
 
 const INTERNAL_HOST_PATTERNS = [
   /^0\.0\.0\.0(?::\d+)?$/,
@@ -94,6 +98,59 @@ export function getPublicAppBaseUrl(req?: NextRequest | Request | null): string 
 
   // 3. Fallback
   return DEFAULT_PUBLIC_APP_URL;
+}
+
+/**
+ * Resolves the allowlisted HTTPS portal origin for transactional notification emails
+ * triggered by a specific HTTP request. Preserves tagged Cloud Run canary origins
+ * (such as `https://v53-canary---csc-production-...run.app`) when an operator triggers
+ * the action directly on that canary origin, while prioritizing Firebase Hosting's
+ * custom domain (`childcare.allianceindia.org`) and rejecting arbitrary hosts.
+ */
+export function resolveRequestNotificationOrigin(req?: NextRequest | Request | null): string {
+  if (!req) {
+    return DEFAULT_PRODUCTION_APP_URL;
+  }
+
+  const getHeader = (name: string): string | null => {
+    try {
+      return req.headers.get(name);
+    } catch {
+      return null;
+    }
+  };
+
+  const hostCandidates: string[] = [];
+  const pushHeaderHosts = (raw: string | null) => {
+    if (!raw) return;
+    const first = raw.split(',')[0]?.trim();
+    if (first) hostCandidates.push(first);
+  };
+
+  pushHeaderHosts(getHeader('x-fh-requested-host'));
+  pushHeaderHosts(getHeader('x-forwarded-host'));
+  pushHeaderHosts(getHeader('host'));
+
+  const originHeader = getHeader('origin')?.trim();
+  if (originHeader) {
+    try {
+      const parsedOrigin = new URL(originHeader);
+      if (parsedOrigin.protocol === 'https:' && parsedOrigin.host) {
+        hostCandidates.push(parsedOrigin.host);
+      }
+    } catch {
+      // Ignore malformed Origin header
+    }
+  }
+
+  for (const hostCandidate of hostCandidates) {
+    if (isAllowlistedPortalHost(hostCandidate)) {
+      const hostnameOnly = hostCandidate.trim().toLowerCase().split(':')[0];
+      return `https://${hostnameOnly}`;
+    }
+  }
+
+  return DEFAULT_PRODUCTION_APP_URL;
 }
 
 /**

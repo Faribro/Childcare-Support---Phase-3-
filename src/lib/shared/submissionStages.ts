@@ -224,12 +224,13 @@ export function deriveApprovalState(record: any): ApprovalState {
     record['Approved Alliance India'] ??
     record['71\nAlliance India Approval'] ??
     record.approval ??
-    record.isApproved ??
     record.approvedAllianceIndia ??
     record.approved_alliance_india ??
+    record.approvalStatus ??
     record.approvedStatus ??
     record.finalReview?.approvedAllianceIndia ??
-    record.raw_payload?.finalReview?.approvedAllianceIndia;
+    record.raw_payload?.finalReview?.approvedAllianceIndia ??
+    record.isApproved;
 
   if (rawApproved === true) return 'approved';
   if (rawApproved === false) return 'pending';
@@ -488,18 +489,13 @@ export function deriveSubmissionStages(rawRecord: any): SubmissionStages {
   }
 
   // 4. Bank Workflow State rule:
-  // - If record is not approved yet -> 'not_yet_due'
-  // - If intake is pending review or incomplete and bank fields are missing -> 'not_yet_due'
-  // - If approved AND intake is complete:
+  // - If record is a draft or not approved yet -> 'not_yet_due'
+  // - Once Leadership has approved (non-draft):
   //     - All 6 bank fields present -> 'complete'
   //     - Any bank field missing -> 'pending'
   let bankWorkflow: BankWorkflowState = 'not_yet_due';
   if (lifecycle !== 'draft' && approvalState === 'approved') {
-    if (intakeCompleteness === 'complete') {
-      bankWorkflow = missingBankFields.length === 0 ? 'complete' : 'pending';
-    } else {
-      bankWorkflow = missingBankFields.length === 0 ? 'complete' : 'not_yet_due';
-    }
+    bankWorkflow = missingBankFields.length === 0 ? 'complete' : 'pending';
   }
 
   return {
