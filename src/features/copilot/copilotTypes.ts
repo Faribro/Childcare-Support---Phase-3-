@@ -3,6 +3,11 @@ import type { LinelistColumnFilters } from '@/components/supervisor/linelistFilt
 export type CopilotMode = 'auto' | 'leadership_26q' | 'clinical_kyc' | 'offline';
 export type CopilotEngineStatus = 'air_gapped_adk' | 'air_gapped_ollama' | 'offline_deterministic';
 
+export interface CopilotHistoryTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface CopilotThinkingStep {
   id: string;
   toolName: string;
@@ -126,6 +131,7 @@ export interface CopilotChatMessage {
   timestamp: string;
   mode?: CopilotMode;
   engine?: CopilotEngineStatus;
+  turnKind?: 'conversational' | 'analytical' | 'guardrail';
   thinkingSteps?: CopilotThinkingStep[];
   kpis?: CopilotKpiMetric[];
   tables?: CopilotTableBlock[];

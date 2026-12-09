@@ -63,16 +63,24 @@ function makeUiRow(overrides: Partial<SupervisorBeneficiaryRow> = {}): Superviso
 describe('Childcare Intelligence Copilot — React UI Interactions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    if (typeof localStorage !== 'undefined') localStorage.clear();
     window.HTMLElement.prototype.scrollIntoView = vi.fn();
-    global.fetch = vi.fn(async () =>
-      new Response(
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/supervisor/chat/threads')) {
+        return new Response(JSON.stringify({ status: 'success', data: { threads: [] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
         JSON.stringify({
           status: 'success',
           data: { engineStatus: 'offline_deterministic' },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    ) as unknown as typeof fetch;
+      );
+    }) as unknown as typeof fetch;
   });
 
   it('renders scope pill & starter chips, runs deterministic query offline, triggers Apply Filters and REF chip modal inspection', async () => {
@@ -111,9 +119,10 @@ describe('Childcare Intelligence Copilot — React UI Interactions', () => {
     );
 
     expect(screen.getByTestId('copilot-scope-pill')).toHaveTextContent('Maharashtra');
+    expect(screen.getByTestId('copilot-experiment-badge')).toHaveTextContent('Experiment');
 
     // Click dynamic filter starter chip
-    const filterStarter = screen.getByText(/Filter table to children with Docs Pending in Jalna/i);
+    const filterStarter = screen.getByText(/Filter surveys with missing documents in Jalna/i);
     fireEvent.click(filterStarter);
 
     await waitFor(() => {

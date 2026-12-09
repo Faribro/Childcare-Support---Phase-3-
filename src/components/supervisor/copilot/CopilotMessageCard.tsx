@@ -224,24 +224,11 @@ export function CopilotMessageCard({
 
   return (
     <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
-      {/* Assistant Header + Thinking Transparency Pill */}
+      {/* Assistant Header + Collapsible Steps */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#093282]">
           <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-          <span>Childcare Intelligence</span>
-          <span
-            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
-              message.engine === 'offline_deterministic'
-                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-            }`}
-          >
-            {message.engine === 'air_gapped_adk'
-              ? 'Local ADK + Ollama'
-              : message.engine === 'air_gapped_ollama'
-                ? 'Local Ollama'
-                : 'Offline Deterministic'}
-          </span>
+          <span>Childcare Assistant</span>
         </div>
 
         {message.thinkingSteps && message.thinkingSteps.length > 0 && (
@@ -256,7 +243,7 @@ export function CopilotMessageCard({
               <ChevronRight className="h-3 w-3" />
             )}
             <span>
-              Thinking &amp; Tool Calls ({message.thinkingSteps.length})
+              How I checked this ({message.thinkingSteps.length})
             </span>
           </button>
         )}
@@ -443,7 +430,7 @@ export function CopilotMessageCard({
                   className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-[11px] font-bold text-emerald-900 transition-colors cursor-pointer"
                 >
                   <ClipboardCheck className="h-3 w-3 text-emerald-700" />
-                  <span>{humanConfirmedTasks ? 'Tasks Staged for CSC Review' : chip.label}</span>
+                  <span>{humanConfirmedTasks ? 'Follow-Up Tasks Ready' : chip.label}</span>
                 </button>
               );
             }
@@ -466,7 +453,7 @@ export function CopilotMessageCard({
         <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-2.5 space-y-1">
           <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
             <AlertTriangle className="h-3 w-3 text-amber-600" />
-            <span>Top Completeness / KYC Checklist ({message.validationIssues.length})</span>
+            <span>Document &amp; Verification Checklist ({message.validationIssues.length})</span>
           </div>
           {message.validationIssues.slice(0, 5).map((issue, idx) => (
             <div key={idx} className="text-[11px] text-slate-700 flex items-center gap-1.5">

@@ -107,8 +107,12 @@ function buildSubmissionsFixture() {
   ];
 }
 
-async function setupSupervisorMocks(page: Page) {
+async function setupSupervisorMocks(page: Page, initialThreads: any[] = []) {
   const rows = buildSubmissionsFixture();
+  const threadStore = new Map<string, any>();
+  for (const t of initialThreads) {
+    threadStore.set(t.threadId, t);
+  }
 
   await page.route('**/api/auth/session', async (route) => {
     await route.fulfill({
@@ -141,6 +145,38 @@ async function setupSupervisorMocks(page: Page) {
           total: rows.length,
         },
       }),
+    });
+  });
+
+  await page.route('**/api/supervisor/chat/threads**', async (route) => {
+    const method = route.request().method();
+    if (method === 'PUT') {
+      const body = route.request().postDataJSON();
+      if (body?.threadId) {
+        threadStore.set(body.threadId, { ...body, userId: 'rev-mh-e2e' });
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'success', data: { thread: body } }),
+      });
+      return;
+    }
+    if (method === 'DELETE') {
+      const url = new URL(route.request().url());
+      const tid = url.searchParams.get('threadId');
+      if (tid) threadStore.delete(tid);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'success', data: { deleted: true } }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ status: 'success', data: { threads: Array.from(threadStore.values()) } }),
     });
   });
 
@@ -202,10 +238,20 @@ test.describe('Childcare Intelligence Copilot — Beneficiary Linelist E2E', () 
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('copilot-drawer')).not.toBeVisible();
 
-    // Open via clicking Ask AI
+    // Open via clicking Ask AI — verify full-screen, Experiment badge & jargon-free empty state
     await askAiBtn.click();
-    await expect(page.getByTestId('copilot-drawer')).toBeVisible();
+    const drawer = page.getByTestId('copilot-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId('copilot-experiment-badge')).toHaveText('Experiment');
     await expect(page.getByTestId('copilot-scope-pill')).toContainText('Maharashtra');
+    const drawerBox = await drawer.boundingBox();
+    expect(drawerBox).not.toBeNull();
+    if (drawerBox) {
+      expect(drawerBox.x).toBe(0);
+      expect(drawerBox.y).toBe(0);
+      expect(drawerBox.width).toBeGreaterThanOrEqual(1270);
+      expect(drawerBox.height).toBeGreaterThanOrEqual(700);
+    }
 
     // Run Filter intent via composer
     const composer = page.getByTestId('copilot-composer-input');
@@ -216,14 +262,18 @@ test.describe('Childcare Intelligence Copilot — Beneficiary Linelist E2E', () 
     await expect(applyFilterBtn).toBeVisible({ timeout: 10000 });
     await applyFilterBtn.click();
 
-    // Verify banner & Reset AI Filters
+    // Verify full-screen overlay closed onto filtered Linelist + Reset AI Filters banner
     await expect(page.getByTestId('ai-filter-banner')).toBeVisible();
     await page.getByRole('button', { name: /Reset AI Filters/i }).click();
     await expect(page.getByTestId('ai-filter-banner')).not.toBeVisible();
 
-    // Click REF ID chip to open SubmissionViewModal
-    const refChip = page.getByRole('button', { name: /MH-JAL-E2E-01/i });
-    await expect(refChip).toBeVisible();
+    // Reopen Ask AI — persisted conversation should restore immediately
+    await askAiBtn.click();
+    await expect(drawer).toBeVisible();
+
+    // Click REF ID chip to open SubmissionViewModal cleanly above full-screen Copilot
+    const refChip = page.getByTestId('copilot-ref-chip-MH-JAL-E2E-01');
+    await expect(refChip).toBeVisible({ timeout: 10000 });
     await refChip.click();
     await expect(page.getByText(/OFFICIAL BENEFICIARY LINELIST RECORD/i)).toBeVisible();
     await page.keyboard.press('Escape');
@@ -240,12 +290,79 @@ test.describe('Childcare Intelligence Copilot — Beneficiary Linelist E2E', () 
     ]);
     expect(download.suggestedFilename()).toContain('.csv');
 
-    // Switch browser offline and verify zero-network deterministic clinical analysis works
+    // Switch browser offline and verify zero-network clinical analysis works
     await page.context().setOffline(true);
     await composer.fill('Flag clinical risks (severe anemia, low BMI, unsuppressed VL)');
     await page.getByTestId('copilot-send-button').click();
-    await expect(page.getByText(/Clinical Risk & NACO 2021 Triage/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(/clinical & nutrition triage/i)).toBeVisible({ timeout: 10000 });
 
     expect(pageErrors).toEqual([]);
+  });
+
+  test('verifies full-screen jargon-free empty state, "hey" conversational reply, thread persistence across reload & captures desktop/mobile screenshots', async ({
+    page,
+  }) => {
+    await setupSupervisorMocks(page);
+
+    // 1. Desktop 1280x800 verification & screenshots
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/supervisor/assessments', { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('ask-ai-trigger')).toBeVisible({ timeout: 20000 });
+    await page.getByTestId('ask-ai-trigger').click();
+
+    const drawer = page.getByTestId('copilot-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId('copilot-experiment-badge')).toHaveText('Experiment');
+    await expect(
+      page.getByText(/Hi! Ask me anything about your beneficiary cohort, pending documents, clinical alerts, or reports\./i)
+    ).toBeVisible();
+
+    const bodyTextEmpty = await drawer.innerText();
+    expect(bodyTextEmpty).not.toContain('Offline Deterministic Mode');
+    expect(bodyTextEmpty).not.toContain('Zero-Math-Hallucination');
+    expect(bodyTextEmpty).not.toContain('Domain-Intelligent Cohort Copilot');
+    expect(bodyTextEmpty).not.toContain('Running in zero-network deterministic mode');
+
+    await page.screenshot({ path: 'test-results/copilot-upgrade-media/01-desktop-empty-state.png' });
+
+    // Casual "hey" greeting -> natural reply without KYC checklist or table dump
+    const composer = page.getByTestId('copilot-composer-input');
+    await composer.fill('hey');
+    await page.getByTestId('copilot-send-button').click();
+    await expect(page.getByText(/How can I help you today/i)).toBeVisible({ timeout: 10000 });
+    const afterHeyText = await drawer.innerText();
+    expect(afterHeyText).not.toContain('KYC Checklist');
+
+    // Follow-up analytical turn in same thread
+    await composer.fill('Summarize pending reviews and missing documents');
+    await page.getByTestId('copilot-send-button').click();
+    await expect(page.getByRole('button', { name: /Download Excel/i }).first()).toBeVisible({ timeout: 10000 });
+
+    await page.screenshot({ path: 'test-results/copilot-upgrade-media/02-desktop-conversation-and-thread.png' });
+
+    // Full page reload -> reopen Ask AI -> assert thread persisted & restored
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('ask-ai-trigger').click();
+    await expect(drawer).toBeVisible();
+    await expect(page.getByText(/How can I help you today/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('copilot-threads-sidebar')).toContainText('hey');
+
+    // 2. Mobile 390x844 verification & screenshots
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileBox = await drawer.boundingBox();
+    expect(mobileBox).not.toBeNull();
+    if (mobileBox) {
+      expect(mobileBox.width).toBeGreaterThanOrEqual(385);
+      expect(mobileBox.height).toBeGreaterThanOrEqual(800);
+    }
+    await expect(page.getByTestId('copilot-experiment-badge')).toBeVisible();
+    await page.screenshot({ path: 'test-results/copilot-upgrade-media/03-mobile-saved-conversation.png' });
+
+    // Start + New Chat on mobile to verify clean mobile empty state
+    await page.getByRole('button', { name: /New/i }).first().click();
+    await expect(
+      page.getByText(/Hi! Ask me anything about your beneficiary cohort, pending documents, clinical alerts, or reports\./i)
+    ).toBeVisible();
+    await page.screenshot({ path: 'test-results/copilot-upgrade-media/04-mobile-empty-state.png' });
   });
 });

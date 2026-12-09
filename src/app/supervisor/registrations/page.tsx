@@ -52,25 +52,12 @@ interface RegistrationItem {
   notes?: string;
 }
 
-interface AccessInvitationItem {
-  id: string;
-  invitedEmail: string;
-  assignedState: string;
-  organization?: string;
-  status: 'ACTIVE' | 'REDEEMED' | 'EXPIRED' | 'REVOKED';
-  issuedBy: string;
-  issuedAt: number;
-  expiresAt: number;
-  redeemedAt?: number | null;
-}
-
 function RegistrationsReviewContent() {
   const searchParams = useSearchParams();
   const targetId = searchParams?.get('id')?.trim() || null;
 
   const { isUnlocked, isLoaded, user } = useEvaluationAccess();
   const [registrations, setRegistrations] = useState<RegistrationItem[]>([]);
-  const [accessInvitations, setAccessInvitations] = useState<AccessInvitationItem[]>([]);
   const [assignedStateMap, setAssignedStateMap] = useState<Record<string, string>>({});
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteState, setInviteState] = useState('Maharashtra');
@@ -93,10 +80,10 @@ function RegistrationsReviewContent() {
       setError(null);
     }
     try {
-      const [regRes, invRes] = await Promise.all([
-        fetch('/api/admin/registrations', { cache: 'no-store', headers: { Accept: 'application/json' } }),
-        fetch('/api/admin/state-team-invitations', { cache: 'no-store', headers: { Accept: 'application/json' } }),
-      ]);
+      const regRes = await fetch('/api/admin/registrations', {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
       const data = await regRes.json();
       if (regRes.status === 401 && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('child_nutrition:session_unauthorized'));
@@ -116,12 +103,6 @@ function RegistrationsReviewContent() {
           });
         }
         setRegistrations(list);
-      }
-      if (invRes.ok) {
-        const invData = await invRes.json().catch(() => null);
-        if (invData?.status === 'success' && Array.isArray(invData.invitations)) {
-          setAccessInvitations(invData.invitations);
-        }
       }
     } catch {
       if (!options?.silent) {
@@ -349,24 +330,6 @@ function RegistrationsReviewContent() {
       setError('Network error while issuing invitation.');
     } finally {
       setIsIssuingInvite(false);
-    }
-  };
-
-  const handleRevokeAccessInvitation = async (id: string) => {
-    setProcessingId(id);
-    try {
-      const res = await fetch(`/api/admin/state-team-invitations?id=${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (res.ok) {
-        setActionSuccess('Invitation code revoked.');
-        broadcastRealtimeUpdate('child_nutrition:registrations_updated');
-        await fetchRegistrations({ silent: true });
-      }
-    } catch {
-      setError('Failed to revoke invitation.');
-    } finally {
-      setProcessingId(null);
     }
   };
 
@@ -675,35 +638,6 @@ function RegistrationsReviewContent() {
               <code className="font-mono font-bold px-2 py-0.5 bg-white border border-emerald-300 rounded">
                 {issuedPlainCode}
               </code>
-            </div>
-          )}
-
-          {accessInvitations.length > 0 && (
-            <div className="pt-2 border-t border-slate-100 space-y-1.5">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Recent State Team Invitations</p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {accessInvitations.slice(0, 6).map((inv) => (
-                  <div key={inv.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                    <div className="truncate pr-2">
-                      <p className="font-semibold text-slate-800 truncate">{inv.invitedEmail}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {inv.assignedState} · <span className="font-semibold">{inv.status}</span>
-                      </p>
-                    </div>
-                    {inv.status === 'ACTIVE' && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => handleRevokeAccessInvitation(inv.id)}
-                        disabled={processingId === inv.id}
-                        className="text-rose-600 border-rose-200 hover:bg-rose-50 text-[11px] px-2.5 py-1 h-auto"
-                      >
-                        Revoke
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
             </div>
           )}
         </div>

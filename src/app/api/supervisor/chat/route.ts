@@ -21,7 +21,10 @@ import {
   type LinelistColumnFilters,
 } from '@/components/supervisor/linelistFilterUtils';
 import { AIMultimodalGateway } from '@/features/ai-multimodal/gateway';
-import { executeDeterministicCopilot } from '@/features/copilot/copilotOrchestrator';
+import {
+  buildActiveScopePillText,
+  executeDeterministicCopilot,
+} from '@/features/copilot/copilotOrchestrator';
 import { applyGrantRangeToRows } from '@/features/copilot/copilotTools';
 import { redactSensitiveObject, safeAuditLog, sanitizeCopilotText } from '@/lib/security/piiRedactor';
 import { deriveSubmissionStages } from '@/lib/shared/submissionStages';
@@ -41,6 +44,15 @@ const ChatRequestSchema = z.object({
   attachedNotes: z.string().max(12000).optional(),
   activeScopeLabel: z.string().max(200).optional(),
   stream: z.boolean().optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().max(4000),
+      })
+    )
+    .max(20)
+    .optional(),
   activeFilters: z
     .object({
       searchTerm: z.string().optional(),
@@ -154,7 +166,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { query, mode, attachedNotes, activeScopeLabel, activeFilters } = parsed.data;
+    const { query, mode, attachedNotes, activeScopeLabel, activeFilters, history } = parsed.data;
     const mapperRole: UserRole = scope.role === 'AUDITOR' ? 'auditor' : 'supervisor';
 
     safeAuditLog('api.supervisor.chat.query', {
@@ -242,7 +254,7 @@ export async function POST(req: NextRequest) {
       activeFilters?.grantMaxInr
     );
 
-    // Execute tool-first deterministic intelligence first (authoritative numbers & clinical/KYC rules)
+    // Execute tool-first orchestration (conversational intents + exact cohort analytics)
     let engineStatus: 'air_gapped_adk' | 'air_gapped_ollama' | 'offline_deterministic' =
       'offline_deterministic';
 
@@ -255,21 +267,33 @@ export async function POST(req: NextRequest) {
       activeScopeLabel,
       engineStatus,
       attachedNotes,
+      history,
     });
 
-    // Optional air-gapped LLM synthesis grounded strictly in deterministic facts (never guesses metrics)
+    const cohortContextSummary = buildActiveScopePillText(authorizedRows, filteredRows, evalUser);
+    const isGuardrailMessage =
+      deterministicMsg.content.startsWith('⛔') || deterministicMsg.content.startsWith('🔒');
+
+    // Optional LLM synthesis grounded in cohort scope (conversational) or exact tool facts (analytical)
     let finalContent = deterministicMsg.content;
-    if (mode !== 'offline') {
+    if (mode !== 'offline' && !isGuardrailMessage) {
+      const turnKind = deterministicMsg.turnKind === 'conversational' ? 'conversational' : 'analytical';
       try {
-        const synth = await AIMultimodalGateway.synthesizeAirGappedNarrative({
+        const synth = await AIMultimodalGateway.runAgenticCopilotTurn({
           userQuery: query,
-          deterministicSummary: deterministicMsg.content,
+          history,
+          turnKind,
+          cohortContextSummary,
+          deterministicSummary: turnKind === 'analytical' ? deterministicMsg.content : undefined,
           userId: scope.userId,
           sessionId: requestId,
         });
         engineStatus = synth.engine;
         if (synth.text) {
-          finalContent = `${deterministicMsg.content}\n\n---\n**Local Synthesis (${synth.engine === 'air_gapped_adk' ? 'Google ADK + Ollama' : 'Ollama qwen3:8b'}):**\n${synth.text}`;
+          finalContent =
+            turnKind === 'conversational'
+              ? synth.text
+              : `${synth.text}\n\n${deterministicMsg.content}`;
         }
       } catch (airGapErr) {
         // If AIR_GAPPED_AI_ONLY=true rejected a non-loopback configured URL, surface 500 fail-closed!

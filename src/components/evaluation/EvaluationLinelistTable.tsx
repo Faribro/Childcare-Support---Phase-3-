@@ -213,19 +213,22 @@ export function EvaluationLinelistTable({
 
   return (
     <>
-      {/* ─── DESKTOP TABLE (Zero Horizontal Overflow — Viral Load & HB Removed) ─── */}
-      <div className="hidden lg:block rounded-3xl border border-sky-100/90 bg-white shadow-[0_14px_34px_-14px_rgba(7,43,124,0.12)]">
-        <table className="w-full table-fixed border-collapse text-left">
+      {/* ─── DESKTOP TABLE (Balanced Fixed+Percent Proportions, Zero Right-Edge Overflow) ─── */}
+      <div
+        data-testid="linelist-desktop-table-card"
+        className="hidden lg:block overflow-x-auto xl:overflow-visible rounded-3xl border border-sky-100/90 bg-white shadow-[0_14px_34px_-14px_rgba(7,43,124,0.12)]"
+      >
+        <table className="w-full min-w-[1060px] table-fixed border-collapse text-left">
           <thead>
             <tr className="border-b border-sky-100 bg-[#F4F8FF] text-[11px] font-bold uppercase tracking-[0.06em] text-slate-500">
-              <th className="w-[13%] rounded-tl-3xl py-3.5 pl-5 pr-2">Ref ID</th>
-              <th className="w-[17%] px-2 py-3.5">Child &amp; Worker</th>
-              <th className="w-[9%] px-2 py-3.5">Age / Sex</th>
-              <th className="w-[14%] px-2 py-3.5">Location</th>
-              <th className="w-[15%] px-2 py-3.5">School &amp; Orphan</th>
-              <th className="w-[8%] px-2 py-3.5 text-right">Grant</th>
-              <th className="w-[12%] px-2 py-3.5">Docs Status</th>
-              <th className="w-[12%] rounded-tr-3xl py-3.5 pl-2 pr-5 text-right">Approval</th>
+              <th className="w-[155px] rounded-tl-3xl py-3.5 pl-4 pr-3 text-left whitespace-nowrap">Ref ID</th>
+              <th className="w-[15%] px-3 py-3.5 text-left">Child &amp; Worker</th>
+              <th className="w-[95px] px-3 py-3.5 text-left whitespace-nowrap">Age / Sex</th>
+              <th className="w-[13%] px-3 py-3.5 text-left">Location</th>
+              <th className="w-[16%] px-3 py-3.5 text-left">School &amp; Orphan</th>
+              <th className="w-[76px] px-3 py-3.5 text-right whitespace-nowrap">Grant</th>
+              <th className="w-[140px] px-3 py-3.5 text-left whitespace-nowrap">Docs Status</th>
+              <th className="w-[185px] rounded-tr-3xl py-3.5 pl-3 pr-4 text-right whitespace-nowrap">Approval</th>
             </tr>
           </thead>
 
@@ -242,7 +245,7 @@ export function EvaluationLinelistTable({
                   className="group relative bg-white hover:bg-sky-50/45 transition-colors"
                 >
                   {/* Ref ID with left semantic status rail & 1-click copy */}
-                  <td className="relative py-3.5 pl-5 pr-2 align-middle">
+                  <td className="relative py-3.5 pl-4 pr-3 align-middle whitespace-nowrap">
                     <span
                       className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full ${
                         isApproved ? 'bg-emerald-500' : docMeta.railColor
@@ -252,47 +255,59 @@ export function EvaluationLinelistTable({
                       type="button"
                       onClick={() => handleCopyId(row.id)}
                       title={`Copy full ID: ${row.id}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-50/90 px-2 py-1 font-mono text-[11.5px] font-bold text-[#093282] border border-sky-100 hover:bg-sky-100 transition-colors cursor-pointer"
+                      className="inline-flex max-w-full items-center gap-1 rounded-lg bg-sky-50/90 px-1.5 py-1 font-mono text-[10.5px] font-bold tracking-tight text-[#093282] border border-sky-100 hover:bg-sky-100 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <span>{shortId}</span>
+                      <span className="whitespace-nowrap">{shortId}</span>
                       {copiedId === row.id ? (
-                        <Check className="h-3 w-3 text-emerald-600" />
+                        <Check className="h-3 w-3 shrink-0 text-emerald-600" />
                       ) : (
-                        <Copy className="h-3 w-3 text-slate-400 group-hover:text-[#155AD1]" />
+                        <Copy className="h-3 w-3 shrink-0 text-slate-400 group-hover:text-[#155AD1]" />
                       )}
                     </button>
                   </td>
 
                   {/* Child Name & Field Worker */}
-                  <td className="px-2 py-3.5 align-middle">
-                    <div className="font-bold text-slate-900 truncate">{row.childName}</div>
-                    <div className="text-[11.5px] text-slate-500 truncate">{row.workerName}</div>
+                  <td className="px-3 py-3.5 align-middle min-w-0">
+                    <div className="font-bold text-slate-900 truncate" title={row.childName}>
+                      {row.childName}
+                    </div>
+                    <div className="text-[11.5px] text-slate-500 truncate" title={row.workerName}>
+                      {row.workerName}
+                    </div>
                   </td>
 
                   {/* Age / Sex */}
-                  <td className="px-2 py-3.5 align-middle text-slate-700 font-medium">
+                  <td className="px-3 py-3.5 align-middle text-slate-700 font-medium whitespace-nowrap">
                     {row.ageText || '—'} · {row.sexText || '—'}
                   </td>
 
                   {/* Location */}
-                  <td className="px-2 py-3.5 align-middle">
-                    <div className="font-semibold text-slate-800 truncate">{row.district}</div>
-                    <div className="text-[11.5px] text-slate-500 truncate">{row.state}</div>
+                  <td className="px-3 py-3.5 align-middle min-w-0">
+                    <div className="font-semibold text-slate-800 truncate" title={row.district}>
+                      {row.district}
+                    </div>
+                    <div className="text-[11.5px] text-slate-500 truncate" title={row.state}>
+                      {row.state}
+                    </div>
                   </td>
 
                   {/* School & Orphan */}
-                  <td className="px-2 py-3.5 align-middle">
-                    <div className="font-medium text-slate-800 truncate">{row.schoolType}</div>
-                    <div className="text-[11.5px] text-slate-500 truncate">{row.orphanStatus}</div>
+                  <td className="px-3 py-3.5 align-middle min-w-0">
+                    <div className="font-medium text-slate-800 truncate" title={row.schoolType}>
+                      {row.schoolType}
+                    </div>
+                    <div className="text-[11.5px] text-slate-500 truncate" title={row.orphanStatus}>
+                      {row.orphanStatus}
+                    </div>
                   </td>
 
                   {/* Grant */}
-                  <td className="px-2 py-3.5 align-middle text-right font-mono font-bold text-slate-900 tabular-nums">
+                  <td className="px-3 py-3.5 align-middle text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                     ₹{row.grantAmountInr.toLocaleString('en-IN')}
                   </td>
 
                   {/* Docs Status + Missing Popover */}
-                  <td className="px-2 py-3.5 align-middle">
+                  <td className="px-3 py-3.5 align-middle whitespace-nowrap">
                     {(() => {
                       const pendingItems = getPendingReasonsList(row);
                       const hasDetails = row.docsStatus !== 'complete' || pendingItems.length > 0;
@@ -387,8 +402,8 @@ export function EvaluationLinelistTable({
                   </td>
 
                   {/* Deliberate Approval + Record View */}
-                  <td className="py-3.5 pl-2 pr-5 align-middle text-right">
-                    <div className="inline-flex items-center justify-end gap-1.5">
+                  <td className="py-3.5 pl-3 pr-4 align-middle text-right">
+                    <div className="inline-flex items-center justify-end gap-1.5 max-w-full">
                       <button
                         type="button"
                         onClick={() => {
@@ -396,7 +411,7 @@ export function EvaluationLinelistTable({
                           onViewRecord(row);
                         }}
                         aria-label={`View record for ${row.childName}`}
-                        className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:border-sky-300 hover:bg-sky-50 hover:text-[#155AD1] transition-colors cursor-pointer"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:border-sky-300 hover:bg-sky-50 hover:text-[#155AD1] transition-colors cursor-pointer"
                       >
                         <Eye className="h-3.5 w-3.5" />
                       </button>

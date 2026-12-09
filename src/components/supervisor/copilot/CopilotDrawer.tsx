@@ -5,16 +5,13 @@ import { useRouter } from 'next/navigation';
 import {
   Sparkles,
   X,
-  Maximize2,
-  Minimize2,
+  ArrowLeft,
   PanelLeft,
   Plus,
   Pin,
   Trash2,
   MessageSquare,
-  ShieldCheck,
   Loader2,
-  WifiOff,
   CheckCircle2,
   Download,
 } from 'lucide-react';
@@ -22,10 +19,15 @@ import type { SupervisorBeneficiaryRow } from '@/hooks/useSupervisorData';
 import type { EvaluationUser } from '@/lib/auth/evaluationAccess';
 import type { LinelistColumnFilters } from '@/components/supervisor/linelistFilterUtils';
 import {
-  listCopilotThreadsForUser,
-  saveCopilotThread,
-  deleteCopilotThread,
-} from '@/lib/db/dexieDb';
+  deriveCopilotThreadTitle,
+  getSavedActiveThreadId,
+  loadPersistedCopilotThreads,
+  persistCopilotThread,
+  readCachedThreadsSync,
+  removePersistedCopilotThread,
+  setSavedActiveThreadId,
+  sortCopilotThreads,
+} from '@/features/copilot/copilotThreadPersistence';
 import {
   buildActiveScopePillText,
   buildContextStarterChips,
@@ -55,8 +57,8 @@ import { CopilotMessageCard } from './CopilotMessageCard';
 
 interface CopilotDrawerProps {
   isOpen: boolean;
-  layoutMode: 'split' | 'expanded';
-  onToggleLayoutMode: () => void;
+  layoutMode?: 'split' | 'expanded';
+  onToggleLayoutMode?: () => void;
   onClose: () => void;
   authorizedRows: SupervisorBeneficiaryRow[];
   filteredRows: SupervisorBeneficiaryRow[];
@@ -76,34 +78,13 @@ interface CopilotDrawerProps {
   onToast: (message: string) => void;
 }
 
-const ENGINE_BADGE: Record<
-  CopilotEngineStatus,
-  { label: string; dotClass: string; pillClass: string }
-> = {
-  air_gapped_adk: {
-    label: 'Air-Gapped ADK + Ollama Online',
-    dotClass: 'bg-emerald-500',
-    pillClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-  },
-  air_gapped_ollama: {
-    label: 'Local Ollama Online',
-    dotClass: 'bg-emerald-500',
-    pillClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-  },
-  offline_deterministic: {
-    label: 'Offline Deterministic Mode',
-    dotClass: 'bg-amber-500',
-    pillClass: 'bg-amber-50 text-amber-800 border-amber-200',
-  },
-};
-
 function createEmptyThread(userId: string, scopeSignature: string): CopilotThread {
   const now = new Date().toISOString();
   return {
     threadId: `thr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     userId,
     scopeSignature,
-    title: 'New Intelligence Session',
+    title: 'New Conversation',
     pinned: false,
     messages: [],
     createdAt: now,
@@ -113,21 +94,18 @@ function createEmptyThread(userId: string, scopeSignature: string): CopilotThrea
 
 function deriveThreadTitle(messages: CopilotChatMessage[]): string {
   const firstUser = messages.find((m) => m.role === 'user');
-  if (!firstUser) return 'New Intelligence Session';
-  const cleaned = sanitizeCopilotText(firstUser.content).trim();
-  return cleaned.length > 44 ? `${cleaned.slice(0, 41)}...` : cleaned;
+  if (!firstUser) return 'New Conversation';
+  return deriveCopilotThreadTitle(sanitizeCopilotText(firstUser.content));
 }
 
 export function CopilotDrawer({
   isOpen,
-  layoutMode,
-  onToggleLayoutMode,
   onClose,
   authorizedRows,
   filteredRows,
   user,
   activeFiltersSummary,
-  engineStatus,
+  engineStatus: _engineStatus,
   onEngineStatusChange,
   onApplyFilters,
   onInspectRefChip,
@@ -137,12 +115,21 @@ export function CopilotDrawer({
   const userId = user?.userId || 'supervisor_session';
   const scopeSignature = `${user?.role || 'SUPERVISOR'}:${(user?.allowedStates || ['ALL']).join(',')}`;
 
-  const [splitWidth, setSplitWidth] = useState<number>(472);
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(layoutMode === 'expanded');
-  const [threads, setThreads] = useState<CopilotThread[]>([]);
-  const [activeThread, setActiveThread] = useState<CopilotThread>(() =>
-    createEmptyThread(userId, scopeSignature)
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
+  const [threads, setThreads] = useState<CopilotThread[]>(() =>
+    readCachedThreadsSync(userId, scopeSignature)
+  );
+  const [activeThread, setActiveThread] = useState<CopilotThread>(() => {
+    const cached = readCachedThreadsSync(userId, scopeSignature);
+    const savedId = getSavedActiveThreadId(userId, scopeSignature);
+    return (
+      (savedId ? cached.find((t) => t.threadId === savedId) : undefined) ??
+      cached[0] ??
+      createEmptyThread(userId, scopeSignature)
+    );
+  });
   const [composerValue, setComposerValue] = useState('');
   const [mode, setMode] = useState<CopilotMode>('auto');
   const [isGenerating, setIsGenerating] = useState(false);
@@ -152,31 +139,57 @@ export function CopilotDrawer({
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const resizingRef = useRef(false);
+  const startedManualNewChatRef = useRef(false);
 
-  // Sync sidebar open state when switching to expanded mode
+  // Lock background scroll while full-screen workspace is open
   useEffect(() => {
-    setSidebarOpen(layoutMode === 'expanded');
-  }, [layoutMode]);
+    if (!isOpen || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
 
-  // Load persisted threads from IndexedDB safely
+  // Collapse inline sidebar automatically when viewport narrows below md breakpoint (768px)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      if (window.innerWidth < 768) {
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Load persisted threads from localStorage + IndexedDB + Firestore cleanly
   useEffect(() => {
     let active = true;
-    listCopilotThreadsForUser(userId, scopeSignature)
+    const syncCached = readCachedThreadsSync(userId, scopeSignature);
+    if (syncCached.length > 0) {
+      setThreads(syncCached);
+    }
+    loadPersistedCopilotThreads(userId, scopeSignature)
       .then((loaded) => {
         if (!active) return;
-        const typedThreads = loaded as CopilotThread[];
-        setThreads(typedThreads);
+        setThreads(loaded);
+        if (startedManualNewChatRef.current) return;
+        const savedId = getSavedActiveThreadId(userId, scopeSignature);
         setActiveThread((prev) => {
-          if (prev.messages.length > 0 && prev.userId === userId && prev.scopeSignature === scopeSignature) {
-            return prev;
+          if (
+            prev.messages.length > 0 &&
+            prev.userId === userId &&
+            prev.scopeSignature === scopeSignature
+          ) {
+            return loaded.find((t) => t.threadId === prev.threadId) ?? prev;
           }
-          return typedThreads[0] ?? createEmptyThread(userId, scopeSignature);
+          const matched = savedId ? loaded.find((t) => t.threadId === savedId) : undefined;
+          return matched ?? loaded[0] ?? createEmptyThread(userId, scopeSignature);
         });
       })
       .catch(() => {
         if (!active) return;
-        setThreads([]);
       });
     return () => {
       active = false;
@@ -218,41 +231,20 @@ export function CopilotDrawer({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeThread.messages.length, streamingText, isGenerating, isOpen]);
 
-  // Pointer drag resizing in desktop split mode
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!resizingRef.current) return;
-      const nextWidth = Math.min(540, Math.max(440, window.innerWidth - e.clientX - 20));
-      setSplitWidth(nextWidth);
-    };
-    const handleMouseUp = () => {
-      resizingRef.current = false;
-    };
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, []);
-
   const persistThread = useCallback(
     async (threadToSave: CopilotThread) => {
+      startedManualNewChatRef.current = false;
       setActiveThread(threadToSave);
-      setThreads((prev) => {
-        const others = prev.filter((t) => t.threadId !== threadToSave.threadId);
-        return [threadToSave, ...others].sort((a, b) => {
-          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-          return b.updatedAt.localeCompare(a.updatedAt);
-        });
-      });
-      try {
-        await saveCopilotThread(threadToSave);
-      } catch {
-        // Ignore IDB unavailability in private browsing or test runners
-      }
+      setSavedActiveThreadId(userId, scopeSignature, threadToSave.threadId);
+      setThreads((prev) =>
+        sortCopilotThreads([
+          threadToSave,
+          ...prev.filter((t) => t.threadId !== threadToSave.threadId),
+        ])
+      );
+      await persistCopilotThread(threadToSave);
     },
-    []
+    [scopeSignature, userId]
   );
 
   const scopePillText = useMemo(
@@ -267,11 +259,28 @@ export function CopilotDrawer({
 
   const handleNewChat = useCallback(() => {
     abortControllerRef.current?.abort();
+    startedManualNewChatRef.current = true;
     setIsGenerating(false);
     setStreamingSteps([]);
     setStreamingText('');
+    setSavedActiveThreadId(userId, scopeSignature, null);
     setActiveThread(createEmptyThread(userId, scopeSignature));
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
   }, [userId, scopeSignature]);
+
+  const handleSelectThread = useCallback(
+    (thread: CopilotThread) => {
+      startedManualNewChatRef.current = false;
+      setActiveThread(thread);
+      setSavedActiveThreadId(userId, scopeSignature, thread.threadId);
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setSidebarOpen(false);
+      }
+    },
+    [scopeSignature, userId]
+  );
 
   const handleTogglePin = useCallback(
     async (thread: CopilotThread, e: React.MouseEvent) => {
@@ -289,21 +298,25 @@ export function CopilotDrawer({
   const handleDeleteThread = useCallback(
     async (threadId: string, e: React.MouseEvent) => {
       e.stopPropagation();
-      setThreads((prev) => prev.filter((t) => t.threadId !== threadId));
+      const remaining = threads.filter((t) => t.threadId !== threadId);
+      setThreads(remaining);
       if (activeThread.threadId === threadId) {
-        setActiveThread(createEmptyThread(userId, scopeSignature));
+        const nextThread = remaining[0] ?? createEmptyThread(userId, scopeSignature);
+        setActiveThread(nextThread);
+        setSavedActiveThreadId(userId, scopeSignature, remaining[0] ? remaining[0].threadId : null);
       }
-      try {
-        await deleteCopilotThread(threadId, userId);
-      } catch {
-        // Ignore IDB errors
-      }
+      await removePersistedCopilotThread(threadId, userId, scopeSignature);
     },
-    [activeThread.threadId, scopeSignature, userId]
+    [activeThread.threadId, scopeSignature, threads, userId]
   );
 
   const runOfflineFallback = useCallback(
-    (queryText: string, modeArg: CopilotMode, attachedNotes?: string): CopilotChatMessage => {
+    (
+      queryText: string,
+      modeArg: CopilotMode,
+      attachedNotes?: string,
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>
+    ): CopilotChatMessage => {
       onEngineStatusChange?.('offline_deterministic');
       return executeDeterministicCopilot({
         query: queryText,
@@ -314,6 +327,7 @@ export function CopilotDrawer({
         activeScopeLabel: scopePillText,
         engineStatus: 'offline_deterministic',
         attachedNotes,
+        history,
       });
     },
     [authorizedRows, filteredRows, onEngineStatusChange, scopePillText, user]
@@ -329,6 +343,13 @@ export function CopilotDrawer({
         setMode(modeOverride);
       }
 
+      const priorHistory = activeThread.messages
+        .slice(-10)
+        .map((m) => ({
+          role: m.role,
+          content: sanitizeCopilotText(m.content),
+        }));
+
       const now = new Date().toISOString();
       const userMsg: CopilotChatMessage = {
         id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -341,6 +362,8 @@ export function CopilotDrawer({
       const draftMessages = [...activeThread.messages, userMsg];
       const baseThread: CopilotThread = {
         ...activeThread,
+        userId,
+        scopeSignature,
         title: deriveThreadTitle(draftMessages),
         messages: draftMessages,
         updatedAt: now,
@@ -363,7 +386,12 @@ export function CopilotDrawer({
           (typeof navigator !== 'undefined' && navigator.onLine === false);
 
         if (isOfflineEnv) {
-          const offlineReply = runOfflineFallback(effectiveQuery, activeMode, attachedNotes);
+          const offlineReply = runOfflineFallback(
+            effectiveQuery,
+            activeMode,
+            attachedNotes,
+            priorHistory
+          );
           const completedThread: CopilotThread = {
             ...baseThread,
             messages: [...draftMessages, offlineReply],
@@ -384,6 +412,7 @@ export function CopilotDrawer({
             mode: activeMode,
             attachedNotes: attachedNotes?.trim() ? sanitizeCopilotText(attachedNotes) : undefined,
             activeScopeLabel: scopePillText,
+            history: priorHistory,
             stream: true,
             activeFilters: {
               searchTerm: activeFiltersSummary.searchTerm,
@@ -418,8 +447,13 @@ export function CopilotDrawer({
             return;
           }
 
-          // Any other server/gateway unavailability falls back smoothly to client deterministic engine
-          const fallbackMsg = runOfflineFallback(effectiveQuery, activeMode, attachedNotes);
+          // Any other server/gateway unavailability falls back smoothly to client assistant engine
+          const fallbackMsg = runOfflineFallback(
+            effectiveQuery,
+            activeMode,
+            attachedNotes,
+            priorHistory
+          );
           await persistThread({
             ...baseThread,
             messages: [...draftMessages, fallbackMsg],
@@ -482,7 +516,8 @@ export function CopilotDrawer({
         }
 
         const resolvedMsg =
-          finalAssistantMsg ?? runOfflineFallback(effectiveQuery, activeMode, attachedNotes);
+          finalAssistantMsg ??
+          runOfflineFallback(effectiveQuery, activeMode, attachedNotes, priorHistory);
         if (resolvedMsg.engine) {
           onEngineStatusChange?.(resolvedMsg.engine);
         }
@@ -496,7 +531,12 @@ export function CopilotDrawer({
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
-        const fallbackMsg = runOfflineFallback(effectiveQuery, activeMode, attachedNotes);
+        const fallbackMsg = runOfflineFallback(
+          effectiveQuery,
+          activeMode,
+          attachedNotes,
+          priorHistory
+        );
         await persistThread({
           ...baseThread,
           messages: [...draftMessages, fallbackMsg],
@@ -519,6 +559,8 @@ export function CopilotDrawer({
       persistThread,
       runOfflineFallback,
       scopePillText,
+      scopeSignature,
+      userId,
     ]
   );
 
@@ -661,6 +703,7 @@ export function CopilotDrawer({
     (chip: CopilotActionChip, msg: CopilotChatMessage) => {
       if (chip.type === 'apply_filters') {
         onApplyFilters(chip.filterPatch);
+        onClose();
         return;
       }
       if (chip.type === 'view_gis') {
@@ -684,7 +727,7 @@ export function CopilotDrawer({
         handleConfirmFollowUpTasks(chip.tasks);
       }
     },
-    [handleConfirmFollowUpTasks, handleExportWorkbook, onApplyFilters, router]
+    [handleConfirmFollowUpTasks, handleExportWorkbook, onApplyFilters, onClose, router]
   );
 
   const handleFeedback = useCallback(
@@ -754,79 +797,50 @@ export function CopilotDrawer({
 
   if (!isOpen) return null;
 
-  const badge = ENGINE_BADGE[engineStatus];
   const pinnedThreads = threads.filter((t) => t.pinned);
   const recentThreads = threads.filter((t) => !t.pinned);
 
-  const isExpanded = layoutMode === 'expanded';
-
-  const panelContent = (
+  return (
     <div
       data-testid="copilot-drawer"
-      className={`relative flex flex-col bg-slate-50/95 border border-indigo-200/80 shadow-xl overflow-hidden ${
-        isExpanded
-          ? 'w-full h-full sm:max-w-5xl sm:h-[90vh] sm:rounded-3xl'
-          : 'w-full h-full lg:h-[calc(100vh-2rem)] rounded-t-3xl lg:rounded-3xl'
-      }`}
+      className="fixed inset-0 z-50 h-dvh w-screen bg-white flex flex-col overflow-hidden animate-in fade-in duration-150"
     >
-      {/* Left resize grip in desktop split mode */}
-      {!isExpanded && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize Copilot panel"
-          onMouseDown={() => {
-            resizingRef.current = true;
-          }}
-          className="hidden lg:block absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-indigo-400/40 z-20 transition-colors"
-        />
-      )}
-
-      {/* Top Gradient Accent & Header */}
-      <div className="bg-white border-b border-slate-200/90 px-4 py-3 shrink-0">
+      {/* Top Header */}
+      <div className="bg-white border-b border-slate-200/90 px-3 sm:px-5 py-3 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen((s) => !s)}
-              className="p-1.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+              className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer shrink-0"
               aria-label="Toggle thread history"
-              title="Toggle thread history"
+              title="Toggle recent threads"
             >
               <PanelLeft className="h-4 w-4" />
             </button>
-            <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-indigo-600 to-sky-500 flex items-center justify-center text-white shadow-xs shrink-0">
+            <div className="hidden sm:flex h-8 w-8 rounded-xl bg-gradient-to-br from-indigo-600 to-sky-500 items-center justify-center text-white shadow-xs shrink-0">
               <Sparkles className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-extrabold text-slate-900 truncate">
-                  Childcare Intelligence Copilot
-                </h2>
-              </div>
-              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                <span
-                  data-testid="copilot-engine-badge"
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge.pillClass}`}
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${badge.dotClass}`} />
-                  {badge.label}
-                </span>
-                <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 font-semibold">
-                  <ShieldCheck className="h-3 w-3 text-emerald-600" />
-                  Zero-Math-Hallucination
-                </span>
-              </div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                Childcare Assistant
+              </h2>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <span
+              data-testid="copilot-experiment-badge"
+              className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 shrink-0"
+            >
+              Experiment
+            </span>
             {activeThread.messages.length > 0 && (
               <button
                 type="button"
                 onClick={handleExportThreadMarkdown}
-                className="p-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
-                title="Download brief (.md)"
+                className="p-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+                title="Download summary (.md)"
                 aria-label="Download brief"
               >
                 <Download className="h-4 w-4" />
@@ -835,29 +849,22 @@ export function CopilotDrawer({
             <button
               type="button"
               onClick={handleNewChat}
-              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-              title="Start new conversation"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+              title="Start new chat"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>New</span>
-            </button>
-            <button
-              type="button"
-              onClick={onToggleLayoutMode}
-              className="hidden lg:inline-flex p-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
-              aria-label={isExpanded ? 'Dock split pane' : 'Expand full workspace'}
-              title={isExpanded ? 'Dock split pane' : 'Expand full workspace'}
-            >
-              {isExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              <span className="hidden sm:inline">New</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition-colors cursor-pointer shrink-0"
               aria-label="Close Copilot"
-              title="Close Copilot (Esc)"
+              title="Back to Linelist (Esc)"
             >
-              <X className="h-4 w-4" />
+              <ArrowLeft className="hidden sm:inline h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Back to Linelist</span>
+              <X className="h-4 w-4 sm:hidden" />
             </button>
           </div>
         </div>
@@ -865,288 +872,256 @@ export function CopilotDrawer({
         {/* Live Active Scope Pill */}
         <div
           data-testid="copilot-scope-pill"
-          className="mt-2.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-50/90 via-sky-50/80 to-slate-50 border border-indigo-200/70 flex items-center justify-between gap-2 text-[11px]"
+          className="mt-2.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2 text-[11px]"
         >
-          <span className="font-semibold text-indigo-950 truncate">{scopePillText}</span>
+          <span className="font-semibold text-slate-700 truncate">{scopePillText}</span>
           {confirmedTicketsCount > 0 && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
               <CheckCircle2 className="h-3 w-3" />
-              {confirmedTicketsCount} tickets saved
+              {confirmedTicketsCount} tasks saved
             </span>
           )}
         </div>
       </div>
 
-      {/* Main Split Area: Collapsible Thread History Sidebar + Chat Canvas */}
-      <div className="flex-1 min-h-0 flex overflow-hidden relative">
+      {/* Main Split Area: Collapsible Thread History Sidebar + Full-Width Chat Canvas */}
+      <div className="flex-1 min-h-0 flex overflow-hidden relative bg-slate-50/50">
         {sidebarOpen && (
-          <aside className="w-60 shrink-0 bg-white border-r border-slate-200 flex flex-col z-10 overflow-hidden">
-            <div className="p-3 border-b border-slate-100">
-              <button
-                type="button"
-                onClick={handleNewChat}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-colors cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>New Chat</span>
-              </button>
-            </div>
+          <>
+            <div
+              className="absolute inset-0 bg-slate-900/25 z-20 md:hidden"
+              onClick={() => setSidebarOpen(false)}
+              aria-hidden="true"
+            />
+            <aside
+              data-testid="copilot-threads-sidebar"
+              className="absolute md:static inset-y-0 left-0 z-30 w-68 md:w-64 shrink-0 bg-white border-r border-slate-200 flex flex-col overflow-hidden shadow-xl md:shadow-none"
+            >
+              <div className="p-3 border-b border-slate-100 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleNewChat}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#155AD1] text-white text-xs font-bold hover:bg-[#093282] transition-colors cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(false)}
+                  className="md:hidden p-2 rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100"
+                  aria-label="Close threads menu"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
 
-            <div className="flex-1 overflow-y-auto p-2 space-y-4">
-              {pinnedThreads.length > 0 && (
-                <div>
-                  <p className="px-2 pb-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                    Pinned Briefs
-                  </p>
-                  <div className="space-y-1">
-                    {pinnedThreads.map((t) => (
-                      <div
-                        key={t.threadId}
-                        onClick={() => setActiveThread(t)}
-                        className={`group flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition-colors ${
-                          t.threadId === activeThread.threadId
-                            ? 'bg-indigo-50 text-indigo-950 font-bold'
-                            : 'text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <Pin className="h-3 w-3 text-indigo-600 shrink-0" />
-                          <span className="truncate">{t.title}</span>
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
+                {pinnedThreads.length > 0 && (
+                  <div>
+                    <p className="px-2 pb-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                      Pinned
+                    </p>
+                    <div className="space-y-1">
+                      {pinnedThreads.map((t) => (
+                        <div
+                          key={t.threadId}
+                          onClick={() => handleSelectThread(t)}
+                          className={`group flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition-colors ${
+                            t.threadId === activeThread.threadId
+                              ? 'bg-indigo-50 text-indigo-950 font-bold'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Pin className="h-3 w-3 text-indigo-600 shrink-0" />
+                            <span className="truncate">{t.title}</span>
+                          </div>
+                          <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => handleTogglePin(t, e)}
+                              className="p-1 rounded hover:bg-white text-indigo-600 cursor-pointer"
+                              aria-label="Unpin thread"
+                            >
+                              <Pin className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteThread(t.threadId, e)}
+                              className="p-1 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"
+                              aria-label="Delete thread"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button
-                            type="button"
-                            onClick={(e) => handleTogglePin(t, e)}
-                            className="p-1 rounded hover:bg-white text-indigo-600 cursor-pointer"
-                            aria-label="Unpin thread"
-                          >
-                            <Pin className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteThread(t.threadId, e)}
-                            className="p-1 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"
-                            aria-label="Delete thread"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <p className="px-2 pb-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                  Recent Threads
-                </p>
-                {recentThreads.length === 0 ? (
-                  <p className="px-2 py-3 text-[11px] text-slate-400">
-                    Ask a question to start saving scoped intelligence briefs locally.
-                  </p>
-                ) : (
-                  <div className="space-y-1">
-                    {recentThreads.map((t) => (
-                      <div
-                        key={t.threadId}
-                        onClick={() => setActiveThread(t)}
-                        className={`group flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition-colors ${
-                          t.threadId === activeThread.threadId
-                            ? 'bg-indigo-50 text-indigo-950 font-bold'
-                            : 'text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <MessageSquare className="h-3 w-3 text-slate-400 shrink-0" />
-                          <span className="truncate">{t.title}</span>
-                        </div>
-                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button
-                            type="button"
-                            onClick={(e) => handleTogglePin(t, e)}
-                            className="p-1 rounded hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                            aria-label="Pin thread"
-                          >
-                            <Pin className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteThread(t.threadId, e)}
-                            className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer"
-                            aria-label="Delete thread"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 )}
+
+                <div>
+                  <p className="px-2 pb-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                    Recent Threads
+                  </p>
+                  {recentThreads.length === 0 ? (
+                    <p className="px-2 py-3 text-[11px] text-slate-400">
+                      Your saved conversations will appear here.
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {recentThreads.map((t) => (
+                        <div
+                          key={t.threadId}
+                          onClick={() => handleSelectThread(t)}
+                          className={`group flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition-colors ${
+                            t.threadId === activeThread.threadId
+                              ? 'bg-indigo-50 text-indigo-950 font-bold'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <MessageSquare className="h-3 w-3 text-slate-400 shrink-0" />
+                            <span className="truncate">{t.title}</span>
+                          </div>
+                          <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => handleTogglePin(t, e)}
+                              className="p-1 rounded hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
+                              aria-label="Pin thread"
+                            >
+                              <Pin className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteThread(t.threadId, e)}
+                              className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer"
+                              aria-label="Delete thread"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          </aside>
+            </aside>
+          </>
         )}
 
         {/* Chat Stream + Composer Column */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-          <div
-            className={`flex-1 overflow-y-auto px-4 py-4 space-y-4 ${
-              isExpanded ? 'mx-auto w-full max-w-[840px]' : ''
-            }`}
-          >
-            {activeThread.messages.length === 0 ? (
-              <div className="py-4 space-y-5">
-                <div className="rounded-3xl bg-white border border-indigo-100 p-5 shadow-xs">
-                  <div className="flex items-center gap-3 mb-2">
-                    <div className="h-10 w-10 rounded-2xl bg-gradient-to-br from-indigo-600 via-blue-600 to-sky-500 flex items-center justify-center text-white shadow-sm">
-                      <Sparkles className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-extrabold text-slate-900">
-                        Domain-Intelligent Cohort Copilot
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Deterministic metrics from live Linelist + NACO clinical rules + 26-Q Leadership engine.
-                      </p>
+          <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-5 sm:py-8">
+            <div className="mx-auto w-full max-w-3xl space-y-4">
+              {activeThread.messages.length === 0 ? (
+                <div className="py-4 sm:py-8 space-y-6">
+                  <div className="rounded-3xl bg-white border border-slate-200/80 p-5 sm:p-6 shadow-xs">
+                    <div className="flex items-start sm:items-center gap-3.5">
+                      <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-indigo-600 via-blue-600 to-sky-500 flex items-center justify-center text-white shadow-sm shrink-0">
+                        <Sparkles className="h-5 w-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                          Childcare Assistant
+                        </h3>
+                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          Hi! Ask me anything about your beneficiary cohort, pending documents, clinical alerts, or reports.
+                        </p>
+                      </div>
                     </div>
                   </div>
-                  {engineStatus === 'offline_deterministic' && (
-                    <div className="mt-3 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center gap-2">
-                      <WifiOff className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                      <span>
-                        Running in zero-network deterministic mode. All 26-Q totals, filters, clinical alerts, and Excel exports work offline.
-                      </span>
+
+                  {/* Starter Prompts */}
+                  <div className="space-y-2.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                      Suggested questions
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {starterChips.map((chip) => (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => void submitQuery(chip.prompt, undefined, chip.mode)}
+                          className="text-left p-3.5 rounded-2xl bg-white border border-slate-200/90 hover:border-indigo-300 hover:bg-indigo-50/40 transition-all shadow-2xs group cursor-pointer"
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <Sparkles className="h-3.5 w-3.5 text-indigo-500 mt-0.5 shrink-0 group-hover:scale-110 transition-transform" />
+                            <span className="text-xs sm:text-[13px] font-semibold text-slate-700 group-hover:text-indigo-950 leading-snug">
+                              {chip.label}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {activeThread.messages.map((msg) => (
+                    <CopilotMessageCard
+                      key={msg.id}
+                      message={msg}
+                      onRefChipClick={onInspectRefChip}
+                      onActionChipClick={handleActionChipClick}
+                      onExportTable={(table, fmt, message) =>
+                        void handleExportWorkbook(fmt, message, table)
+                      }
+                      onRegenerate={handleRegenerate}
+                      onFeedback={(id, fb) => void handleFeedback(id, fb)}
+                      onToggleDiffDecision={(id, field, acc) =>
+                        void handleToggleDiffDecision(id, field, acc)
+                      }
+                    />
+                  ))}
+
+                  {isGenerating && (
+                    <div className="rounded-2xl bg-white border border-indigo-200/80 p-3.5 shadow-xs space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-indigo-800">
+                        <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                        <span>Thinking…</span>
+                      </div>
+                      {streamingSteps.length > 0 && (
+                        <div className="space-y-1 pl-6">
+                          {streamingSteps.map((s) => (
+                            <div key={s.id} className="text-[11px] text-slate-600 font-medium">
+                              • {s.label} ({s.durationMs}ms)
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {streamingText && (
+                        <p className="text-xs text-slate-700 whitespace-pre-wrap pl-6 border-l-2 border-indigo-200">
+                          {streamingText}
+                        </p>
+                      )}
                     </div>
                   )}
-                </div>
-
-                {/* Smart Context-Aware Starter Chips */}
-                <div className="space-y-2">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
-                    Suggested Queries for Active Cohort
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {starterChips.map((chip) => (
-                      <button
-                        key={chip.id}
-                        type="button"
-                        onClick={() => void submitQuery(chip.prompt, undefined, chip.mode)}
-                        className="text-left p-3 rounded-2xl bg-white border border-slate-200/90 hover:border-indigo-300 hover:bg-indigo-50/40 transition-all shadow-2xs group cursor-pointer"
-                      >
-                        <div className="flex items-start gap-2">
-                          <Sparkles className="h-3.5 w-3.5 text-indigo-500 mt-0.5 shrink-0 group-hover:scale-110 transition-transform" />
-                          <span className="text-xs font-semibold text-slate-700 group-hover:text-indigo-950 leading-snug">
-                            {chip.label}
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <>
-                {activeThread.messages.map((msg) => (
-                  <CopilotMessageCard
-                    key={msg.id}
-                    message={msg}
-                    onRefChipClick={onInspectRefChip}
-                    onActionChipClick={handleActionChipClick}
-                    onExportTable={(table, fmt, message) =>
-                      void handleExportWorkbook(fmt, message, table)
-                    }
-                    onRegenerate={handleRegenerate}
-                    onFeedback={(id, fb) => void handleFeedback(id, fb)}
-                    onToggleDiffDecision={(id, field, acc) =>
-                      void handleToggleDiffDecision(id, field, acc)
-                    }
-                  />
-                ))}
-
-                {isGenerating && (
-                  <div className="rounded-2xl bg-white border border-indigo-200/80 p-3.5 shadow-xs space-y-2">
-                    <div className="flex items-center gap-2 text-xs font-bold text-indigo-800">
-                      <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                      <span>Running deterministic cohort analysis…</span>
-                    </div>
-                    {streamingSteps.length > 0 && (
-                      <div className="space-y-1 pl-6">
-                        {streamingSteps.map((s) => (
-                          <div key={s.id} className="text-[11px] text-slate-600 font-medium">
-                            • {s.label} ({s.durationMs}ms)
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {streamingText && (
-                      <p className="text-xs text-slate-700 whitespace-pre-wrap pl-6 border-l-2 border-indigo-200">
-                        {streamingText}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-            <div ref={messagesEndRef} />
+                </>
+              )}
+              <div ref={messagesEndRef} />
+            </div>
           </div>
 
-          {/* Floating Gemini Pill Composer */}
-          <div className={`px-4 pb-3 pt-1 ${isExpanded ? 'mx-auto w-full max-w-[840px]' : ''}`}>
-            <CopilotComposer
-              value={composerValue}
-              onChange={setComposerValue}
-              mode={mode}
-              onModeChange={setMode}
-              onSubmit={(notes) => void submitQuery(undefined, notes)}
-              onStop={handleStop}
-              isGenerating={isGenerating}
-            />
+          {/* Floating Pill Composer */}
+          <div className="px-3 sm:px-6 pb-3 pt-1 bg-white/90 border-t border-slate-100">
+            <div className="mx-auto w-full max-w-3xl">
+              <CopilotComposer
+                value={composerValue}
+                onChange={setComposerValue}
+                mode={mode}
+                onModeChange={setMode}
+                onSubmit={(notes) => void submitQuery(undefined, notes)}
+                onStop={handleStop}
+                isGenerating={isGenerating}
+              />
+            </div>
           </div>
         </div>
       </div>
     </div>
-  );
-
-  // Expanded workspace or Mobile drawer renders in a modal backdrop
-  if (isExpanded) {
-    return (
-      <div
-        className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
-        onClick={onClose}
-      >
-        <div
-          className="w-full h-full flex items-center justify-center"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {panelContent}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <>
-      {/* Desktop Resizable Split-Pane */}
-      <aside
-        style={{ width: `${splitWidth}px` }}
-        className="hidden lg:block shrink-0 sticky top-4 self-start z-30"
-      >
-        {panelContent}
-      </aside>
-
-      {/* Mobile / Tablet Bottom Sheet */}
-      <div
-        className="fixed inset-0 z-50 lg:hidden bg-slate-900/45 backdrop-blur-xs flex items-end"
-        onClick={onClose}
-      >
-        <div
-          className="w-full h-[90vh]"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {panelContent}
-        </div>
-      </div>
-    </>
   );
 }

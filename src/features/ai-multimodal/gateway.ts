@@ -964,4 +964,234 @@ Return strictly JSON adhering to DocumentVisionQAResult schema:
 
     return { text: null, engine: 'offline_deterministic' };
   }
+
+  /**
+   * Hybrid agentic turn handler for conversational prompts and natural tool-grounded summaries.
+   * Honors AIR_GAPPED_AI_ONLY by default (loopback ADK/Ollama only), and when AIR_GAPPED_AI_ONLY=false
+   * allows privacy-scrubbed OpenRouter/NVIDIA chat synthesis with conversational history.
+   */
+  public static async runAgenticCopilotTurn(params: {
+    userQuery: string;
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    turnKind: 'conversational' | 'analytical';
+    cohortContextSummary: string;
+    deterministicSummary?: string;
+    userId: string;
+    sessionId: string;
+    adkBaseUrl?: string;
+    ollamaBaseUrl?: string;
+    timeoutMs?: number;
+  }): Promise<{
+    text: string | null;
+    engine: 'air_gapped_adk' | 'air_gapped_ollama' | 'offline_deterministic';
+  }> {
+    const airGappedOnly = (process.env.AIR_GAPPED_AI_ONLY ?? 'true').toLowerCase() !== 'false';
+    const adkBaseUrl = (params.adkBaseUrl || process.env.ADK_API_BASE || 'http://127.0.0.1:8000').trim();
+    const ollamaBaseUrl = (params.ollamaBaseUrl || process.env.OLLAMA_API_BASE || 'http://127.0.0.1:11434').trim();
+    const timeoutMs = params.timeoutMs ?? 6000;
+
+    if (airGappedOnly) {
+      AIMultimodalGateway.assertLoopbackEndpoint(adkBaseUrl);
+      AIMultimodalGateway.assertLoopbackEndpoint(ollamaBaseUrl);
+    }
+
+    const scrubbedQuery = PrivacyFilter.scrubTextForInference(params.userQuery).slice(0, 1500);
+    const scrubbedCohort = PrivacyFilter.scrubTextForInference(params.cohortContextSummary).slice(0, 800);
+    const scrubbedFacts = params.deterministicSummary
+      ? PrivacyFilter.scrubTextForInference(params.deterministicSummary).slice(0, 3500)
+      : '';
+    const recentHistory = (params.history ?? []).slice(-8).map((turn) => ({
+      role: turn.role,
+      content: PrivacyFilter.scrubTextForInference(turn.content).slice(0, 800),
+    }));
+
+    const systemInstruction =
+      params.turnKind === 'conversational'
+        ? [
+            'You are a warm, helpful assistant for the Alliance India Childcare Support Program.',
+            'Respond naturally and concisely (2-4 sentences). Use plain human language: refer to "field workers" and "surveys" (never "caseworker", "intake", "deterministic", or internal engine jargon).',
+            'Never invent numbers, dump raw checklists/tables unless asked, or reveal any unmasked Aadhaar, bank, or phone numbers.',
+            `ACTIVE_COHORT_CONTEXT: ${scrubbedCohort}`,
+          ].join('\n')
+        : [
+            'You are a helpful analyst for the Alliance India Childcare Support Program.',
+            'Write a brief, natural 1-3 sentence executive takeaway strictly grounded in VERIFIED_TOOL_FACTS below.',
+            'Never invent counts, never contradict VERIFIED_TOOL_FACTS, never unmask PII, and avoid technical jargon ("caseworker", "intake", "deterministic").',
+            `ACTIVE_COHORT_CONTEXT: ${scrubbedCohort}`,
+            `VERIFIED_TOOL_FACTS:\n${scrubbedFacts}`,
+          ].join('\n');
+
+    const historyTranscript =
+      recentHistory.length > 0
+        ? recentHistory.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n') + '\n'
+        : '';
+    const flatPrompt = `${systemInstruction}\n\n${historyTranscript}User: ${scrubbedQuery}\nAssistant:`;
+
+    // 1. Try local loopback Google ADK sidecar first
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 1800));
+      await fetch(
+        `${adkBaseUrl}/apps/childcare_intake_agent/users/${encodeURIComponent(params.userId)}/sessions/${encodeURIComponent(params.sessionId)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+          cache: 'no-store',
+          signal: controller.signal,
+        }
+      ).catch(() => null);
+
+      const adkRes = await fetch(`${adkBaseUrl}/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: 'childcare_intake_agent',
+          userId: params.userId,
+          sessionId: params.sessionId,
+          newMessage: { role: 'user', parts: [{ text: flatPrompt }] },
+        }),
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (adkRes.ok) {
+        const events = (await adkRes.json()) as Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        const lastText = [...events]
+          .reverse()
+          .flatMap((e) => e.content?.parts ?? [])
+          .find((p) => typeof p.text === 'string' && p.text.trim().length > 0)?.text;
+        if (lastText) {
+          return {
+            text: PrivacyFilter.scrubTextForInference(lastText.trim()),
+            engine: 'air_gapped_adk',
+          };
+        }
+      }
+    } catch {
+      // Fall through to Ollama / configured external gateway
+    }
+
+    // 2. Try local loopback Ollama
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 2500));
+      const model = process.env.OLLAMA_MODEL || 'qwen3:8b';
+      const ollamaRes = await fetch(`${ollamaBaseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          prompt: flatPrompt,
+          stream: false,
+          options: { temperature: params.turnKind === 'conversational' ? 0.4 : 0.1 },
+        }),
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (ollamaRes.ok) {
+        const data = (await ollamaRes.json()) as { response?: string };
+        if (data.response && data.response.trim()) {
+          return {
+            text: PrivacyFilter.scrubTextForInference(data.response.trim()),
+            engine: 'air_gapped_ollama',
+          };
+        }
+      }
+    } catch {
+      // Fall through
+    }
+
+    // 3. When air-gapped mode is explicitly disabled and provider keys exist, use privacy-scrubbed cloud gateway
+    if (!airGappedOnly) {
+      const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+      const nvidiaKey = (process.env.NVIDIA_API_KEY || '').trim();
+      const messages = [
+        { role: 'system', content: systemInstruction },
+        ...recentHistory,
+        { role: 'user', content: scrubbedQuery },
+      ];
+
+      if (openRouterKey) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          const payload = PrivacyFilter.decorateOpenRouterPayload({
+            model: VERIFIED_MODEL_CATALOG['nvidia/nemotron-3.5-lightning:free'].modelId,
+            messages,
+            temperature: params.turnKind === 'conversational' ? 0.5 : 0.15,
+            max_tokens: 450,
+          });
+          const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${openRouterKey}`,
+              'Content-Type': 'application/json',
+              'HTTP-Referer': 'https://childcare.allianceindia.org',
+              'X-Title': 'Childcare Support Assistant',
+            },
+            body: JSON.stringify(payload),
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (res.ok) {
+            const json = (await res.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            const content = json.choices?.[0]?.message?.content?.trim();
+            if (content) {
+              return {
+                text: PrivacyFilter.scrubTextForInference(content),
+                engine: 'offline_deterministic',
+              };
+            }
+          }
+        } catch {
+          // Fall through to NVIDIA NIM / offline fallback
+        }
+      }
+
+      if (nvidiaKey) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${nvidiaKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: VERIFIED_MODEL_CATALOG['nvidia/meta/llama-3.1-70b-instruct'].modelId,
+              messages,
+              temperature: params.turnKind === 'conversational' ? 0.5 : 0.15,
+              max_tokens: 450,
+            }),
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (res.ok) {
+            const json = (await res.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            const content = json.choices?.[0]?.message?.content?.trim();
+            if (content) {
+              return {
+                text: PrivacyFilter.scrubTextForInference(content),
+                engine: 'offline_deterministic',
+              };
+            }
+          }
+        } catch {
+          // Graceful fallback below
+        }
+      }
+    }
+
+    return { text: null, engine: 'offline_deterministic' };
+  }
 }

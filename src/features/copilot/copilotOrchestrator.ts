@@ -15,6 +15,7 @@ import type {
   CopilotActionChip,
   CopilotChatMessage,
   CopilotEngineStatus,
+  CopilotHistoryTurn,
   CopilotMode,
   CopilotStarterChip,
   CopilotThinkingStep,
@@ -29,6 +30,7 @@ export interface ExecuteCopilotInput {
   activeScopeLabel?: string;
   engineStatus?: CopilotEngineStatus;
   attachedNotes?: string;
+  history?: CopilotHistoryTurn[];
 }
 
 const MUTATION_GUARD_REGEX =
@@ -37,10 +39,75 @@ const MUTATION_GUARD_REGEX =
 const RAW_PII_REQUEST_REGEX =
   /\b(reveal|show|dump|export|give me|unmask)\s+(?:raw\s+|full\s+|exact\s+)?(aadhaar numbers?|bank account numbers?|mobile numbers?|phone numbers?)\b/i;
 
+const ANALYTICAL_KEYWORDS_REGEX =
+  /\b(26|leadership|excel|xlsx|export|csv|summary|summarize|pending|missing|cohort|orphan|overview|stats|statistics|kpi|count|how many|records|submitted|surveys|children|states?|districts?|malnutrition|sam|mam|anemia|haemoglobin|hemoglobin|hb|bmi|underweight|viral load|vl|clinical|aadhaar|verhoeff|ifsc|school|fee|grant|expense|tuition|cost|breakdown|disbursement|bank|approved|filter|follow[- ]?up|action list|task|outreach|remind|ticket|gis|map|docs?|documents?|extract|parse notes|field notes|interview notes|blocker|stuck|art\s*(?:id|number)?|verification|unverified|flagged|dropout|attendance|recovery|gender|female|male|government|private)\b/i;
+
+const GREETING_ONLY_REGEX =
+  /^(?:hi+|hey+|hello+|hii+|heyy+|namaste|namaskar|good\s+(?:morning|afternoon|evening|day)|howdy|greetings)(?:\s+(?:there|team|bot|ai|assistant|copilot|all|everyone))?[\s!.,?]*$/i;
+
+const SMALL_TALK_REGEX =
+  /^(?:how\s+are\s+you(?:\s+doing)?|what'?s\s+up|sup|how'?s\s+it\s+going|are\s+you\s+(?:there|online|ready)|nice\s+to\s+meet\s+you)[\s!.,?]*$/i;
+
+const THANKS_ONLY_REGEX =
+  /^(?:thanks?|thank\s+you(?:\s+(?:so\s+)?much)?|appreciated|got\s+it|okay|ok|cool|great|awesome|perfect|sounds\s+good|nice|bye|goodbye)(?:\s+(?:assistant|copilot))?[\s!.,?]*$/i;
+
+const CAPABILITIES_REGEX =
+  /^(?:who\s+are\s+you|what\s+(?:can\s+you\s+do|do\s+you\s+do|are\s+your\s+capabilities|is\s+this)|help(?:\s+me)?|how\s+(?:do\s+i\s+use\s+this|does\s+this\s+work|can\s+you\s+help(?:\s+me)?))[\s!.,?]*$/i;
+
+export function classifyConversationalTurn(
+  query: string,
+  rows: SupervisorBeneficiaryRow[],
+  attachedNotes?: string,
+  history?: CopilotHistoryTurn[]
+): 'greeting' | 'thanks' | 'capabilities' | 'small_talk' | 'follow_up_chat' | null {
+  if (attachedNotes?.trim()) return null;
+  const trimmed = sanitizeCopilotText(query).trim();
+  if (!trimmed) return null;
+
+  const lower = trimmed.toLowerCase();
+  // Strip optional leading greeting phrase to detect "Hey, what can you do?" or "Hi, how are you?"
+  const withoutGreetingPrefix = lower
+    .replace(/^(?:hi+|hey+|hello+|namaste|namaskar|good\s+(?:morning|afternoon|evening|day))[\s,!.-]+/i, '')
+    .trim();
+
+  if (GREETING_ONLY_REGEX.test(lower)) return 'greeting';
+  if (THANKS_ONLY_REGEX.test(lower)) return 'thanks';
+  if (CAPABILITIES_REGEX.test(lower) || CAPABILITIES_REGEX.test(withoutGreetingPrefix)) {
+    return 'capabilities';
+  }
+  if (SMALL_TALK_REGEX.test(lower) || SMALL_TALK_REGEX.test(withoutGreetingPrefix)) {
+    return 'small_talk';
+  }
+
+  // If the user mentions an analytical keyword or a specific state/district from the cohort, run tools
+  if (ANALYTICAL_KEYWORDS_REGEX.test(lower)) return null;
+  const mentionsGeography = rows.some(
+    (r) =>
+      (r.district && lower.includes(r.district.toLowerCase())) ||
+      (r.state && lower.includes(r.state.toLowerCase()))
+  );
+  if (mentionsGeography) return null;
+
+  // Conversational follow-up clarification (no analytical ask, short general chat)
+  if (
+    history &&
+    history.length > 0 &&
+    /\b(explain|clarify|mean|elaborate|tell me more|rephrase|simpler|why|okay)\b/i.test(lower)
+  ) {
+    return 'follow_up_chat';
+  }
+
+  if (trimmed.split(/\s+/).length <= 5 && !/[0-9]/.test(trimmed)) {
+    return 'small_talk';
+  }
+
+  return null;
+}
+
 export function buildContextStarterChips(
   authorizedRows: SupervisorBeneficiaryRow[],
   filteredRows: SupervisorBeneficiaryRow[],
-  activeScopeLabel?: string
+  _activeScopeLabel?: string
 ): CopilotStarterChip[] {
   const dataset = filteredRows.length > 0 ? filteredRows : authorizedRows;
   const districtCounts = new Map<string, number>();
@@ -55,38 +122,26 @@ export function buildContextStarterChips(
   return [
     {
       id: 'starter_pending_summary',
-      label: 'Summarize pending reviews & missing documents in this view',
+      label: 'Summarize pending reviews and missing documents',
       prompt: 'Summarize pending reviews and missing documents in this view',
       mode: 'auto',
     },
     {
       id: 'starter_clinical_risks',
-      label: 'Flag clinical risks (severe anemia, low BMI, unsuppressed VL)',
+      label: 'Check clinical alerts (anemia, BMI, viral load)',
       prompt: 'Flag clinical risks (severe anemia, low BMI, unsuppressed VL)',
       mode: 'clinical_kyc',
     },
     {
       id: 'starter_26q_excel',
-      label: 'Run the 26-question leadership summary & generate Excel',
-      prompt: 'Run the 26-question leadership summary and generate Excel',
+      label: 'Generate the 26-question summary & Excel export',
+      prompt: 'Run the 26-question summary and generate Excel',
       mode: 'leadership_26q',
     },
     {
-      id: 'starter_edu_breakdown',
-      label: 'Show total education grant breakdown by district & school type',
-      prompt: 'Show total education grant breakdown by district and school type',
-      mode: 'auto',
-    },
-    {
       id: 'starter_filter_district',
-      label: `Filter table to children with Docs Pending in ${topDistrict}`,
+      label: `Filter surveys with missing documents in ${topDistrict}`,
       prompt: `Filter table to children with Docs Pending in ${topDistrict}`,
-      mode: 'auto',
-    },
-    {
-      id: 'starter_followup_tasks',
-      label: `Draft follow-up action list for field workers${activeScopeLabel ? '' : ''}`,
-      prompt: 'Draft follow-up action list for field workers',
       mode: 'auto',
     },
   ];
@@ -181,6 +236,66 @@ export function executeDeterministicCopilot(input: ExecuteCopilotInput): Copilot
   const thinkingSteps: CopilotThinkingStep[] = [];
   const actionChips: CopilotActionChip[] = [];
 
+  // 2b. Conversational Turn Handling (Greetings, Small Talk, Capabilities, Follow-Up Chat)
+  // Never dump raw tables or missing-doc checklists on casual greetings or open chat.
+  const conversationalKind = classifyConversationalTurn(
+    scrubbedQuery,
+    workingRows,
+    input.attachedNotes,
+    input.history
+  );
+  if (conversationalKind) {
+    const alerts = countCohortCriticalAlerts(workingRows);
+    const totalCount = workingRows.length;
+    const rawFirst = input.user?.name?.split(/\s+/)[0] || '';
+    const isGenericFirst =
+      !rawFirst ||
+      ['state', 'admin', 'administrator', 'leadership', 'reviewer', 'maharashtra', 'delhi', 'gujarat', 'karnataka', 'telangana', 'tamil', 'west', 'uttar'].includes(
+        rawFirst.toLowerCase()
+      );
+    const userFirstName = isGenericFirst ? '' : rawFirst;
+    const greetingPrefix = userFirstName ? `Hi ${userFirstName}!` : 'Hi there!';
+    const cohortLine =
+      totalCount > 0
+        ? `I have **${totalCount} survey${totalCount === 1 ? '' : 's'}** loaded in your current view (${alerts.pendingReview} pending approval, ${alerts.docsPending} with missing documents, ${alerts.clinicalCritical} clinical alert${alerts.clinicalCritical === 1 ? '' : 's'}).`
+        : 'Your workspace currently has 0 surveys matching the active filters.';
+
+    let replyContent = '';
+    if (conversationalKind === 'greeting' || conversationalKind === 'small_talk') {
+      replyContent =
+        `${greetingPrefix} How can I help you today?\n\n` +
+        `${cohortLine}\n\n` +
+        `Ask me anything in plain language — for example:\n` +
+        `- "Which surveys are waiting for documents?"\n` +
+        `- "Show urgent clinical alerts in this view"\n` +
+        `- "Create a district grant breakdown and Excel report"`;
+    } else if (conversationalKind === 'thanks') {
+      replyContent =
+        `You're welcome${userFirstName ? `, ${userFirstName}` : ''}! Let me know whenever you want to check pending documents, review clinical flags, filter the table, or download a report.`;
+    } else if (conversationalKind === 'capabilities') {
+      replyContent =
+        `I can help you explore and summarize your childcare cohort without digging through every row manually:\n\n` +
+        `- **Missing Documents & Approvals:** Spot surveys missing school receipts, passbooks, Aadhaar, or approvals.\n` +
+        `- **Clinical Risk Alerts:** Highlight severe anemia, low BMI, or unsuppressed viral load cases.\n` +
+        `- **District & Education Grant Reports:** Generate 26-question summaries and downloadable Excel/CSV files.\n` +
+        `- **Quick Table Filtering:** Apply or reset filters directly on your Linelist view.\n\n` +
+        `${cohortLine}`;
+    } else {
+      replyContent =
+        `Happy to clarify! ${cohortLine} If you'd like me to drill into a specific district, check clinical risks, or list surveys missing documents, just let me know.`;
+    }
+
+    return {
+      id: `asst_${Date.now()}`,
+      role: 'assistant',
+      timestamp: now,
+      mode: input.mode,
+      engine,
+      turnKind: 'conversational',
+      content: replyContent,
+    };
+  }
+
   // 3. Unstructured Interview Notes Extraction Mode
   const hasNotesPayload =
     Boolean(input.attachedNotes?.trim()) ||
@@ -274,10 +389,10 @@ export function executeDeterministicCopilot(input: ExecuteCopilotInput): Copilot
     };
   }
 
-  // 5. Clinical Risk & KYC Audit Intent
+  // 5. Clinical Risk & Document Validation Intent
   const isClinicalOrKyc =
     input.mode === 'clinical_kyc' ||
-    /\b(clinical|anemia|haemoglobin|hemoglobin|hb|bmi|underweight|malnutrition|sam|mam|viral load|vl|kyc|aadhaar|verhoeff|ifsc|stuck|blocker|why)\b/i.test(
+    /\b(clinical|anemia|haemoglobin|hemoglobin|hb|bmi|underweight|malnutrition|sam|mam|viral load|vl|kyc|aadhaar|verhoeff|ifsc|stuck|blocker)\b|\bwhy\s+(?:is|are)\s+(?:this|these|it|the|pending|stuck|blocked|flagged)\b/i.test(
       lower
     );
 
@@ -292,20 +407,23 @@ export function executeDeterministicCopilot(input: ExecuteCopilotInput): Copilot
       {
         id: 'step_clinical',
         toolName: 'clinical_risk_scanner',
-        label: 'Ran clinical_risk_scanner (WHO BMI/Hb & NACO VL)',
+        label: 'Checked clinical thresholds (WHO BMI/Hb & NACO VL)',
         durationMs: dur,
-        summary: `Evaluated ${workingRows.length} cases for clinical risk thresholds.`,
+        summary: `Evaluated ${workingRows.length} surveys for clinical risk indicators.`,
       },
       {
         id: 'step_kyc',
         toolName: 'kyc_completeness_validator',
-        label: 'Ran kyc_completeness_validator (Verhoeff + IFSC + Conditional Rules)',
+        label: 'Verified documents & bank details',
         durationMs: dur,
-        summary: `Identified ${kycRes.issues.length} completeness/KYC items.`,
+        summary: `Identified ${kycRes.issues.length} document or verification item(s).`,
       }
     );
 
-    const kycFocus = /\b(kyc|aadhaar|verhoeff|ifsc|stuck|blocker|docs?|why)\b/i.test(lower);
+    const kycFocus =
+      /\b(kyc|aadhaar|verhoeff|ifsc|stuck|blocker|docs?)\b|\bwhy\s+(?:is|are)\s+(?:this|these|it|the|pending|stuck|blocked|flagged)\b/i.test(
+        lower
+      );
     const eduFocus = /\b(cost|expense|grant|disbursement|bank|receipt|fee)\b/i.test(lower);
     const primaryTables = kycFocus
       ? [...kycRes.tables, ...clinicalRes.tables]
@@ -317,8 +435,8 @@ export function executeDeterministicCopilot(input: ExecuteCopilotInput): Copilot
     [...clinicalRes.refChips, ...kycRes.refChips].forEach((c) => mergedChips.set(c.id, c));
 
     actionChips.push(
-      { type: 'export_excel', label: 'Download Excel (.xlsx)', scopeLabel: 'Clinical & KYC Audit' },
-      { type: 'export_csv', label: 'Download CSV', scopeLabel: 'Clinical & KYC Audit' }
+      { type: 'export_excel', label: 'Download Excel (.xlsx)', scopeLabel: 'Clinical & Docs Review' },
+      { type: 'export_csv', label: 'Download CSV', scopeLabel: 'Clinical & Docs Review' }
     );
     if (workingRows.length > 0) {
       actionChips.push({
@@ -497,6 +615,7 @@ export function executeDeterministicCopilot(input: ExecuteCopilotInput): Copilot
     timestamp: now,
     mode: input.mode,
     engine,
+    turnKind: 'analytical',
     thinkingSteps,
     kpis: qRes.kpis,
     tables,

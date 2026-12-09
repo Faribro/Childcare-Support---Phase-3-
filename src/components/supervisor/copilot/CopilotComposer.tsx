@@ -24,10 +24,9 @@ interface CopilotComposerProps {
 }
 
 const MODE_LABELS: Array<{ id: CopilotMode; label: string }> = [
-  { id: 'auto', label: 'Auto (Smart Tools)' },
-  { id: 'leadership_26q', label: '26-Q Leadership Brief' },
-  { id: 'clinical_kyc', label: 'Clinical & KYC Audit' },
-  { id: 'offline', label: 'Offline Deterministic' },
+  { id: 'auto', label: 'Auto' },
+  { id: 'leadership_26q', label: '26-Q Summary' },
+  { id: 'clinical_kyc', label: 'Clinical & Docs' },
 ];
 
 export function CopilotComposer({
@@ -194,8 +193,8 @@ export function CopilotComposer({
               handleSend();
             }
           }}
-          placeholder="Ask about pending docs, clinical risks, 26-Q metrics, or filter table..."
-          aria-label="Ask Childcare Intelligence Copilot"
+          placeholder="Ask anything about surveys, missing documents, clinical alerts, or reports..."
+          aria-label="Ask Childcare Assistant"
           className="flex-1 resize-none bg-transparent py-1 text-xs sm:text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none max-h-[120px]"
         />
 

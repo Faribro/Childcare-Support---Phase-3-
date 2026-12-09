@@ -63,9 +63,9 @@ import {
   filterBeneficiaryRows,
   sortBeneficiaryRows,
   computeColumnFacets,
-  sanitizeCsvCell,
   normalizeFilterValue,
 } from '@/components/supervisor/linelistFilterUtils';
+import { buildBeneficiaryLinelistCsv } from '@/lib/export/linelistCsvExport';
 import { deriveSubmissionStages } from '@/lib/shared/submissionStages';
 import {
   EvaluationLinelistTable,
@@ -181,7 +181,6 @@ export default function SupervisorAssessmentsPage() {
 
   // Childcare Intelligence Copilot State
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
-  const [copilotLayoutMode, setCopilotLayoutMode] = useState<'split' | 'expanded'>('split');
   const [copilotEngineStatus, setCopilotEngineStatus] = useState<CopilotEngineStatus>('offline_deterministic');
   const [aiFilterBannerLabel, setAiFilterBannerLabel] = useState<string | null>(null);
   const [aiGrantFilter, setAiGrantFilter] = useState<{ min?: number | null; max?: number | null } | null>(null);
@@ -867,70 +866,30 @@ export default function SupervisorAssessmentsPage() {
     }
   };
 
-  // Safe CSV Export (Formula Injection Safe via sanitizeCsvCell, Exports ALL matching records)
+  // Safe CSV Export (UTF-8 BOM, complete structured schema, formula-injection safe)
   const handleExportCSV = useCallback(() => {
     if (sortedData.length === 0) return;
 
-    const headers = [
-      'Reference ID',
-      'Child Name',
-      'Age',
-      'Gender',
-      'District',
-      'State',
-      'School Type',
-      'Orphan Status',
-      'BMI',
-      'BMI Category',
-      'Viral Load',
-      'VL Status',
-      'Haemoglobin (g/dL)',
-      'Hb Category',
-      'Grant Amount (INR)',
-      'Documents Status',
-      'Pending Documents',
-      'Document Completeness',
-      'Approval Status',
-      'Bank Workflow State',
-    ];
+    const financeMap: Record<string, FinanceLedgerRow> = {};
+    for (const fRow of financeRows) {
+      if (fRow?.submissionId) {
+        financeMap[fRow.submissionId] = fRow;
+      }
+    }
 
-    const csvRows = [
-      headers.map(sanitizeCsvCell).join(','),
-      ...sortedData.map((r) => {
-        const stages = deriveSubmissionStages(r.rawRecord || r);
-        return [
-          sanitizeCsvCell(r.artNumber),
-          sanitizeCsvCell(r.childName),
-          sanitizeCsvCell(r.age !== null ? r.age : ''),
-          sanitizeCsvCell(r.gender),
-          sanitizeCsvCell(r.district),
-          sanitizeCsvCell(r.state || 'Maharashtra'),
-          sanitizeCsvCell(r.schoolType),
-          sanitizeCsvCell(r.orphanStatus),
-          sanitizeCsvCell(r.bmi !== null ? r.bmi : ''),
-          sanitizeCsvCell(r.bmiCategory),
-          sanitizeCsvCell(r.viralLoad || ''),
-          sanitizeCsvCell(r.vlCategory),
-          sanitizeCsvCell(r.hemoglobin || ''),
-          sanitizeCsvCell(r.hbCategory),
-          sanitizeCsvCell(r.grantAmount),
-          sanitizeCsvCell(r.documentStatus.isComplete ? 'Complete' : 'Pending'),
-          sanitizeCsvCell(r.documentStatus.pendingDocs.join('; ') || 'None'),
-          sanitizeCsvCell(stages.intakeCompleteness),
-          sanitizeCsvCell(r.isApproved ? 'Approved' : r.approvedStatus || 'Pending'),
-          sanitizeCsvCell(stages.bankWorkflow),
-        ].join(',');
-      }),
-    ];
+    const csvContent = buildBeneficiaryLinelistCsv(sortedData, {
+      includeFinanceSummary: canAccessFinance,
+      financeRowsBySubmissionId: financeMap,
+    });
 
-    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `alliance_india_linelist_${new Date().toISOString().split('T')[0]}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [sortedData]);
+  }, [sortedData, canAccessFinance, financeRows]);
 
   // Working Permission-Aware Approval Mutation (Admin only, server-confirmed, OCC versioned)
   const handleConfirmApproval = async (row: BeneficiaryRow) => {
@@ -1411,20 +1370,15 @@ export default function SupervisorAssessmentsPage() {
                     ? 'border-indigo-500 bg-gradient-to-r from-indigo-600 to-sky-600 text-white'
                     : 'border-indigo-200 bg-white hover:border-indigo-400 hover:bg-gradient-to-r hover:from-indigo-50 hover:to-sky-50 text-indigo-950'
                 }`}
-                title="Open Childcare Intelligence Copilot (⌘K / Ctrl+K)"
+                title="Open Childcare Assistant (⌘K / Ctrl+K)"
                 aria-expanded={isCopilotOpen}
               >
                 <span
                   className={`h-2 w-2 rounded-full shrink-0 ${
                     copilotEngineStatus === 'offline_deterministic'
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-400'
+                      ? 'bg-emerald-400'
+                      : 'bg-emerald-500'
                   }`}
-                  title={
-                    copilotEngineStatus === 'offline_deterministic'
-                      ? 'Offline Deterministic Mode'
-                      : 'Air-Gapped Local AI Online'
-                  }
                 />
                 <Sparkles
                   className={`h-3.5 w-3.5 shrink-0 transition-transform group-hover:scale-110 ${
@@ -1628,8 +1582,8 @@ export default function SupervisorAssessmentsPage() {
           </div>
         )}
 
-        {/* Beneficiary Linelist 8-Column Table & Split-Pane Intelligence Copilot */}
-        <div className={isCopilotOpen && copilotLayoutMode === 'split' ? 'lg:flex lg:items-start lg:gap-4' : ''}>
+        {/* Beneficiary Linelist 8-Column Table */}
+        <div>
         <div className="flex-1 min-w-0 space-y-4">
           <EvaluationLinelistTable
             rows={evaluationRows}
@@ -1736,10 +1690,6 @@ export default function SupervisorAssessmentsPage() {
         {isCopilotOpen && (
           <CopilotDrawer
             isOpen={isCopilotOpen}
-            layoutMode={copilotLayoutMode}
-            onToggleLayoutMode={() =>
-              setCopilotLayoutMode((m) => (m === 'split' ? 'expanded' : 'split'))
-            }
             onClose={() => setIsCopilotOpen(false)}
             authorizedRows={currentChildRecords}
             filteredRows={filteredData}
