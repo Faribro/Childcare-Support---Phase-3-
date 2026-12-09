@@ -58,6 +58,7 @@ export interface SignedUrlResult {
 export interface GcsUploadAttachmentInput extends UploadAttachmentInput {
   storageKey?: string;
   fileName?: string;
+  maxBytes?: number;
 }
 
 export interface DeleteAttachmentResult {
@@ -390,7 +391,11 @@ export class GcsStorageService {
     const byteSize = input.buffer.length;
 
     // 1. Size bounds check
-    if (byteSize > MAX_ATTACHMENT_BYTES) {
+    const maxBytes =
+      typeof input.maxBytes === 'number' && input.maxBytes > 0
+        ? input.maxBytes
+        : MAX_ATTACHMENT_BYTES;
+    if (byteSize > maxBytes) {
       return {
         status: 'REJECTED_OVERSIZE',
         storageKey,
@@ -398,7 +403,7 @@ export class GcsStorageService {
         byteSize,
         calculatedSha256: '',
         privateUri: '',
-        error: `Attachment size ${byteSize} bytes exceeds maximum limit of ${MAX_ATTACHMENT_BYTES} bytes.`,
+        error: `Attachment size ${byteSize} bytes exceeds maximum limit of ${maxBytes} bytes.`,
       };
     }
 

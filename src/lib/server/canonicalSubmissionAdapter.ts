@@ -18,6 +18,7 @@ import { MockSheetStore } from './mockSheetStore';
 import { canonicalizeStateName } from '@/lib/constants/stateNormalization';
 import { toDateInputString } from '../utils/dateInput';
 import type { CompleteSubmissionPayload, PatchSubmissionPayload } from '@/lib/validations/submissionSchema';
+import { deriveFieldDisbursementStatus } from '@/lib/finance/financeTypes';
 
 export interface CanonicalCreateInput {
   payload: CompleteSubmissionPayload;
@@ -745,8 +746,25 @@ export function filterAuthorisedRecord(
       if (cloned.attachments !== undefined) {
         cloned.attachments = sanitizeAttachmentArray(cloned.attachments, encodedId);
       }
+      if (role === 'caseworker') {
+        delete cloned.financeSummary;
+        delete cloned.financePlan;
+        delete cloned.installments;
+      }
       scrubNestedStorageSecrets(cloned);
       safe[containerName] = cloned;
+    }
+  }
+
+  if (role === 'caseworker') {
+    const fieldDisbursementStatus = deriveFieldDisbursementStatus(safe);
+    delete safe.financeSummary;
+    delete safe.financePlan;
+    delete safe.installments;
+    if (fieldDisbursementStatus) {
+      safe.disbursementStatus = fieldDisbursementStatus;
+    } else {
+      delete safe.disbursementStatus;
     }
   }
 
@@ -2566,6 +2584,7 @@ class CanonicalSubmissionAdapterService {
             ...(raw.deletedBy !== undefined ? { deletedBy: raw.deletedBy } : {}),
             ...(raw.deleteReason !== undefined ? { deleteReason: raw.deleteReason } : {}),
             ...(raw.isDeleted !== undefined ? { isDeleted: raw.isDeleted } : {}),
+            ...(raw.financeSummary !== undefined ? { financeSummary: raw.financeSummary } : {}),
           }
         : raw;
 
@@ -2743,6 +2762,7 @@ class CanonicalSubmissionAdapterService {
               ...(raw.updatedAt !== undefined ? { updatedAt: raw.updatedAt } : {}),
               ...(raw.status !== undefined ? { status: raw.status } : {}),
               ...(raw.submissionTime !== undefined ? { submissionTime: raw.submissionTime } : {}),
+              ...(raw.financeSummary !== undefined ? { financeSummary: raw.financeSummary } : {}),
             }
           : raw;
         const normalized = normalizeSubmissionData(

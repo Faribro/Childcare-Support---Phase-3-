@@ -88,6 +88,7 @@ export interface UnifiedAssessmentItem {
   lastError?: string;
   retryCount?: number;
   validationIssuePaths?: string[];
+  disbursementStatus?: 'DISBURSEMENT_PENDING' | 'IN_PROGRESS' | 'FULLY_DISBURSED';
   rawRecord: any;
   isOutbox: boolean;
 }
@@ -1056,6 +1057,13 @@ function SyncCentreContent() {
         raw.editReason ||
         raw.edit_reason;
       const sheetRow = r.sheetRow || raw.sheetRow || raw.rowNumber || idx + 2;
+      const rawDisb = (r as any).disbursementStatus || raw?.disbursementStatus;
+      const disbursementStatus =
+        rawDisb === 'DISBURSEMENT_PENDING' ||
+        rawDisb === 'IN_PROGRESS' ||
+        rawDisb === 'FULLY_DISBURSED'
+          ? rawDisb
+          : undefined;
 
       map.set(id, {
         id,
@@ -1075,6 +1083,7 @@ function SyncCentreContent() {
         lastEditedAt,
         editReason,
         sheetRow,
+        disbursementStatus,
         rawRecord: raw,
         isOutbox: false,
       });
@@ -1427,6 +1436,26 @@ function SyncCentreContent() {
 
                 {/* Status Chip */}
                 <StatusChip chipStatus={item.chipStatus} />
+
+                {item.disbursementStatus && (
+                  <span
+                    data-testid="field-disbursement-status-pill"
+                    title="Approved beneficiary disbursement status (financial amounts restricted)"
+                    className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                      item.disbursementStatus === 'FULLY_DISBURSED'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : item.disbursementStatus === 'IN_PROGRESS'
+                        ? 'bg-sky-50 text-sky-800 border-sky-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {item.disbursementStatus === 'FULLY_DISBURSED'
+                      ? 'Fully Disbursed'
+                      : item.disbursementStatus === 'IN_PROGRESS'
+                      ? 'In Progress'
+                      : 'Disbursement Pending'}
+                  </span>
+                )}
 
                 {isAmended && (
                   <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">

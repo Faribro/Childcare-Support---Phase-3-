@@ -36,7 +36,15 @@ import {
   AlertTriangle,
   RotateCcw,
   Sparkles,
+  IndianRupee,
 } from 'lucide-react';
+import { ProgramFinanceLedger } from '@/components/evaluation/ProgramFinanceLedger';
+import { ChildFinancialDrawer } from '@/components/evaluation/ChildFinancialDrawer';
+import {
+  canReadFinanceLedger,
+  type FinanceLedgerKpis,
+  type FinanceLedgerRow,
+} from '@/lib/finance/financeTypes';
 import { SupervisorTabNav } from '@/components/supervisor/SupervisorTabNav';
 import { useEvaluationAccess } from '@/lib/auth/evaluationAccess';
 import {
@@ -85,6 +93,19 @@ import { broadcastRealtimeUpdate } from '@/hooks/useSmartRealtimeRefresh';
 
 type BeneficiaryRow = SupervisorBeneficiaryRow;
 
+const INITIAL_FINANCE_KPIS: FinanceLedgerKpis = {
+  totalSanctioned: 0,
+  totalDisbursed: 0,
+  disbursedPercent: 0,
+  remainingBalance: 0,
+  readyToPayCount: 0,
+  totalApprovedCount: 0,
+  bankPendingCount: 0,
+  inProgressCount: 0,
+  fullyPaidCount: 0,
+  bankVerifiedWithBalanceCount: 0,
+};
+
 function getDocTypeParam(docName: string): string {
   const lower = docName.toLowerCase();
   if (lower.includes('passbook')) return 'passbookPhoto';
@@ -101,6 +122,7 @@ export default function SupervisorAssessmentsPage() {
   const { isUnlocked, isLoaded, user } = useEvaluationAccess();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const canApprove = user?.role === 'ADMIN' || user?.role === 'LEADERSHIP';
+  const canAccessFinance = Boolean(user?.isVerified && canReadFinanceLedger(user?.role));
   const canEditBankDetails = Boolean(
     user?.isVerified &&
       (user.role === 'ADMIN' ||
@@ -144,6 +166,19 @@ export default function SupervisorAssessmentsPage() {
   const [workerFilter, setWorkerFilter] = useState<string | null>(null);
   const [missingDocFilter, setMissingDocFilter] = useState<string | null>(null);
 
+  // Program Finance & Disbursements Ledger State (LEADERSHIP / ADMIN R/W, STATE_REVIEWER Read-Only)
+  const [isFinanceView, setIsFinanceView] = useState(false);
+  const [selectedFinanceSubmissionId, setSelectedFinanceSubmissionId] = useState<string | null>(null);
+  const [financeRows, setFinanceRows] = useState<FinanceLedgerRow[]>([]);
+  const [financeKpis, setFinanceKpis] = useState<FinanceLedgerKpis>(INITIAL_FINANCE_KPIS);
+  const [financePermissions, setFinancePermissions] = useState<{
+    canWrite: boolean;
+    canExportCsv: boolean;
+    isReadOnlyStateView: boolean;
+  }>({ canWrite: false, canExportCsv: false, isReadOnlyStateView: false });
+  const [financeLoading, setFinanceLoading] = useState(false);
+  const [financeError, setFinanceError] = useState<string | null>(null);
+
   // Childcare Intelligence Copilot State
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
   const [copilotLayoutMode, setCopilotLayoutMode] = useState<'split' | 'expanded'>('split');
@@ -163,8 +198,47 @@ export default function SupervisorAssessmentsPage() {
       if (tab === 'bank_pending' || tab === 'pending_approval' || tab === 'intake_pending' || tab === 'intake_complete') {
         setWorklistTab(tab);
       }
+      if (sp.get('view') === 'finance') {
+        setIsFinanceView(true);
+      }
     }
   }, []);
+
+  const loadFinanceLedger = useCallback(async () => {
+    if (!isLoaded || !isUnlocked || !canAccessFinance) return;
+    setFinanceLoading(true);
+    setFinanceError(null);
+    try {
+      const res = await fetch('/api/finance/ledger', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.message || `Failed to load finance ledger (HTTP ${res.status}).`);
+      }
+      const payload = json.data || json;
+      setFinanceRows(Array.isArray(payload.rows) ? payload.rows : []);
+      setFinanceKpis(payload.kpis || INITIAL_FINANCE_KPIS);
+      setFinancePermissions(
+        payload.permissions || {
+          canWrite: user?.role === 'ADMIN' || user?.role === 'LEADERSHIP',
+          canExportCsv: user?.role === 'ADMIN' || user?.role === 'LEADERSHIP',
+          isReadOnlyStateView: user?.role === 'STATE_REVIEWER',
+        }
+      );
+    } catch (err: any) {
+      setFinanceError(err?.message || 'Unable to load Program Finance & Disbursements ledger.');
+    } finally {
+      setFinanceLoading(false);
+    }
+  }, [isLoaded, isUnlocked, canAccessFinance, user?.role]);
+
+  useEffect(() => {
+    if (isLoaded && isUnlocked && canAccessFinance) {
+      loadFinanceLedger();
+    }
+  }, [isLoaded, isUnlocked, canAccessFinance, loadFinanceLedger]);
 
   const currentReturnUrl = useMemo(() => {
     const sp = new URLSearchParams();
@@ -907,6 +981,9 @@ export default function SupervisorAssessmentsPage() {
           notifySubmissionStatusChanged('child_approved');
         }
         broadcastRealtimeUpdate('child_nutrition:record_synced');
+        if (canAccessFinance) {
+          loadFinanceLedger();
+        }
         setTimeout(() => setToastMessage(null), 3500);
       } else if (res.status === 409) {
         alert(
@@ -1164,6 +1241,19 @@ export default function SupervisorAssessmentsPage() {
           </div>
         )}
 
+        {isFinanceView && canAccessFinance ? (
+          <ProgramFinanceLedger
+            rows={financeRows}
+            kpis={financeKpis}
+            permissions={financePermissions}
+            isLoading={financeLoading}
+            error={financeError}
+            onRefresh={loadFinanceLedger}
+            onBackToLinelist={() => setIsFinanceView(false)}
+            onSelectChild={(row) => setSelectedFinanceSubmissionId(row.submissionId)}
+          />
+        ) : (
+        <>
         {/* Dedicated Worklist Tabs for Post-Approval and Document Tracking */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-3 no-scrollbar text-xs">
           <button
@@ -1291,6 +1381,27 @@ export default function SupervisorAssessmentsPage() {
 
             {/* Action Buttons: Ask AI Copilot, Open GIS & Export CSV */}
             <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+              {canAccessFinance && (
+                <button
+                  type="button"
+                  data-testid="finance-toolbar-btn"
+                  onClick={() => {
+                    setIsFinanceView(true);
+                    loadFinanceLedger();
+                  }}
+                  className="flex-1 sm:flex-initial h-10 px-4 text-xs font-bold rounded-full border-2 border-emerald-500/80 bg-emerald-50/90 hover:bg-emerald-100 text-emerald-950 shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0"
+                  title="Open Program Finance & Disbursements Ledger"
+                >
+                  <IndianRupee className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                  <span>Finance</span>
+                  <span
+                    data-testid="finance-toolbar-badge"
+                    className="px-1.5 py-0.5 text-[10px] font-extrabold rounded-full bg-emerald-600 text-white tabular-nums"
+                  >
+                    {financeKpis.bankVerifiedWithBalanceCount}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="ask-ai-trigger"
@@ -1652,6 +1763,8 @@ export default function SupervisorAssessmentsPage() {
           />
         )}
         </div>
+        </>
+        )}
 
         {/* Document Verification Status Modal */}
         {activeDocModal && (() => {
@@ -2003,9 +2116,24 @@ export default function SupervisorAssessmentsPage() {
           setToastMessage(`Bank details & passbook proof saved for ${savedName}.`);
           setTimeout(() => setToastMessage(null), 3500);
           await refresh();
+          if (canAccessFinance) {
+            await loadFinanceLedger();
+          }
           broadcastRealtimeUpdate('child_nutrition:record_synced');
         }}
       />
+
+      {canAccessFinance && (
+        <ChildFinancialDrawer
+          isOpen={Boolean(selectedFinanceSubmissionId)}
+          submissionId={selectedFinanceSubmissionId}
+          onClose={() => setSelectedFinanceSubmissionId(null)}
+          onMutated={async () => {
+            await loadFinanceLedger();
+            await refresh();
+          }}
+        />
+      )}
 
       {copilotInspectedRow && (
         <SubmissionViewModal

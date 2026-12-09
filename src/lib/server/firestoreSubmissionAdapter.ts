@@ -580,7 +580,11 @@ export class FirestoreSubmissionAdapter {
     }
   }
 
-  private getActiveGcsService(): GcsStorageService | null {
+  public getMockSubmissionsMap(): Map<string, any> {
+    return this.mockSubmissions;
+  }
+
+  public getActiveGcsService(): GcsStorageService | null {
     if (this.storageService) return this.storageService;
     const provider = (this.configuredStorageProvider || getStorageProvider()).toLowerCase().trim();
     if (provider !== 'gcs') {
@@ -2760,5 +2764,135 @@ export class FirestoreSubmissionAdapter {
       console.warn('[FIRESTORE_AUDIT] Error reading audit_events:', err?.message || err);
       return [];
     }
+  }
+
+  /**
+   * Lists raw submission documents from Firestore `submissions` (or mock store) for Program Finance.
+   */
+  public async listSubmissionsRawForFinance(limitCount = 5000): Promise<any[]> {
+    const db = await this.getDb();
+    if (db) {
+      const snap = await db
+        .collection('submissions')
+        .orderBy('submissionTime', 'desc')
+        .limit(limitCount)
+        .get();
+      return snap.docs.map((d: any) => ({ ...d.data(), id: d.data()?.id || d.id }));
+    }
+    const mockRes = await this.listSubmissions({ limit: limitCount });
+    return mockRes?.items || [];
+  }
+
+  /**
+   * Reads all installment documents under `submissions/{docId}/installments`.
+   */
+  public async getSubmissionFinanceInstallments(docId: string): Promise<any[]> {
+    const db = await this.getDb();
+    if (!db) return [];
+    const resolved = await this.resolveSubmissionDoc(docId, db);
+    if (!resolved) return [];
+    const snap = await resolved.ref.collection('installments').get();
+    return snap.docs.map((d: any) => ({ ...d.data(), id: d.id }));
+  }
+
+  /**
+   * Finds an existing installment matching an idempotency key under `submissions/{docId}/installments`.
+   */
+  public async findSubmissionFinanceInstallmentByIdempotencyKey(
+    docId: string,
+    idempotencyKey: string
+  ): Promise<any | null> {
+    const db = await this.getDb();
+    if (!db || !idempotencyKey) return null;
+    const resolved = await this.resolveSubmissionDoc(docId, db);
+    if (!resolved) return null;
+    const snap = await resolved.ref
+      .collection('installments')
+      .where('idempotencyKey', '==', idempotencyKey)
+      .limit(1)
+      .get();
+    if (!snap.docs || snap.docs.length === 0) return null;
+    const doc = snap.docs[0];
+    return { ...doc.data(), id: doc.id };
+  }
+
+  /**
+   * Reads a single installment document by ID under `submissions/{docId}/installments/{installmentId}`.
+   */
+  public async getSubmissionFinanceInstallmentById(
+    docId: string,
+    installmentId: string
+  ): Promise<any | null> {
+    const db = await this.getDb();
+    if (!db) return null;
+    const resolved = await this.resolveSubmissionDoc(docId, db);
+    if (!resolved) return null;
+    const instDoc = await resolved.ref.collection('installments').doc(installmentId).get();
+    if (!instDoc.exists) return null;
+    return { ...instDoc.data(), id: instDoc.id };
+  }
+
+  /**
+   * Executes an atomic Firestore transaction across `submissions/{docId}` (parent doc) and
+   * `submissions/{docId}/installments/{installmentId}`, stamping rowVersion/rowHash integrity.
+   */
+  public async runSubmissionFinanceTransaction<T>(
+    docId: string,
+    handler: (ctx: {
+      parentData: any;
+      existingInstallments: any[];
+      setParentUpdates: (updates: Record<string, any>) => void;
+      upsertInstallment: (installmentId: string, data: any) => void;
+    }) => Promise<T> | T
+  ): Promise<{ found: false } | { found: true; outcome: T }> {
+    const db = await this.getDb();
+    if (!db) {
+      throw new Error('runSubmissionFinanceTransaction requires an active Firestore DB instance.');
+    }
+    const resolved = await this.resolveSubmissionDoc(docId, db);
+    if (!resolved) {
+      return { found: false };
+    }
+
+    const outcome = await db.runTransaction(async (tx: any) => {
+      const parentSnap = await tx.get(resolved.ref);
+      const parentData = parentSnap.exists ? parentSnap.data() : null;
+      if (!parentData || parentData.deletedAt || parentData.isDeleted === true || parentData.status === 'DELETED') {
+        return { _notFound: true } as any;
+      }
+
+      const instColRef = resolved.ref.collection('installments');
+      const instSnap = await tx.get(instColRef);
+      const existingInstallments = instSnap.docs.map((d: any) => ({ ...d.data(), id: d.id }));
+
+      let pendingParentUpdates: Record<string, any> | null = null;
+      const pendingInstWrites: Array<{ id: string; data: any }> = [];
+
+      const res = await handler({
+        parentData,
+        existingInstallments,
+        setParentUpdates: (updates) => {
+          pendingParentUpdates = updates;
+        },
+        upsertInstallment: (instId, data) => {
+          pendingInstWrites.push({ id: instId, data });
+        },
+      });
+
+      for (const item of pendingInstWrites) {
+        tx.set(instColRef.doc(item.id), item.data);
+      }
+      if (pendingParentUpdates) {
+        const integrity = stampSubmissionRowIntegrity(parentData, pendingParentUpdates);
+        tx.update(resolved.ref, integrity.stampedUpdates);
+      }
+
+      return { _notFound: false, value: res };
+    });
+
+    if (outcome && outcome._notFound) {
+      return { found: false };
+    }
+    return { found: true, outcome: outcome.value as T };
   }
 }
